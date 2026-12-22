@@ -2,9 +2,11 @@
 
 Date: 2026-10-29 (UTC). Backend: FastAPI + SQLAlchemy + SQLite (WAL).
 Frontend: React/TypeScript + Vite. AI: Meta Muse Spark (`muse-spark-1.3`)
-with deterministic offline fallback. Verified: **139 backend tests pass**
-(126 prior + 13 new), `tsc --noEmit` clean, `npm run build` succeeds,
-live probes + screenshots for every phase.
+with deterministic offline fallback. Verified (latest run): **163 backend
+tests pass** (including 15 AVDS agent/assistance tests; plus 14 root engine
+tests), `tsc --noEmit` clean, `npm run build` succeeds, Docker runtime layout
+simulated (API + SPA + auto-seed + `/data` volume), live probes +
+screenshots for every phase.
 
 ## Status labels
 
@@ -32,6 +34,8 @@ live probes + screenshots for every phase.
 | Hardening (admin reset, self-links, caps, CORS, no-traceback) | Implemented and tested | `test_hardening.py` |
 | RecoveryLab scenarios + readiness | Implemented and tested | prior phases, demo script |
 | Reports/exports (CSV/JSON, formula-injection guard) | Implemented and tested | prior phases |
+| Docker single-image deploy (API + UI, `/data` volume, healthcheck) | Implemented and verified | `Dockerfile`, `docker-compose.yml`, `docs/DEPLOY_ORACLE_VPS.md` |
+| AVDS centrally managed endpoint agent (enrollment, signed policy/jobs, approvals, signed updates/rollbacks, rollouts, capabilities, CivicShield evidence assistance, GUI) | Implemented and tested | `avds_agent/`, `backend/app/avds/`, `test_avds.py` (15), `frontend/src/pages/AVDSAgents.tsx`, `docs/AVDS_AGENT.md` |
 | Real authentication (SSO/OAuth, passwords) | Not implemented | demo `X-Role` header only; see limitations |
 | Multi-tenancy / tenant isolation | Not implemented | single-estate demo; next: org-scoped queries |
 | Alembic / Postgres deployment | Not implemented | versioned SQLite migrations ship; next: Alembic |

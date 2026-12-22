@@ -6,6 +6,7 @@ fastapi/pydantic only). Advisory/simulated only: never touches production.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -14,7 +15,26 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "fixpilot.db"
+DB_FILENAME = "fixpilot.db"
+
+
+def default_db_path() -> Path:
+    """Writable location for the FixPilot sqlite store.
+
+    Serverless functions (Vercel) have a read-only filesystem except /tmp,
+    so opening the package-data default there raises on every write and
+    turns propose/approve/simulate/verify into HTTP 500s.
+    CIVICSHIELD_DATA_DIR overrides the directory for tests/custom layouts.
+    """
+    override = os.environ.get("CIVICSHIELD_DATA_DIR")
+    if override:
+        return Path(override) / DB_FILENAME
+    if os.environ.get("VERCEL"):
+        return Path("/tmp") / DB_FILENAME
+    return Path(__file__).resolve().parent.parent / "data" / DB_FILENAME
+
+
+DB_PATH = default_db_path()
 _lock = threading.Lock()
 
 

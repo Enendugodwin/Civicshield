@@ -31,6 +31,36 @@ npm run dev
 
 Health: `GET /api/health`.
 
+## Run with Docker (single container)
+
+```bash
+cp .env.docker.example .env   # edit port/key settings if needed
+docker compose up -d --build
+# UI + API: http://localhost:8080  (health: /api/health)
+```
+
+The image builds the React dashboard and serves it from the FastAPI app, keeps
+all runtime data in the `civicshield-data` volume (`/data`), and uses a
+configurable host port so it can share a VPS with other Docker apps. For
+Oracle Cloud Free VPS hosting, firewall rules, backups and co-hosting a reverse
+proxy, see [`docs/DEPLOY_ORACLE_VPS.md`](docs/DEPLOY_ORACLE_VPS.md).
+For the Vercel deployment, see [`DEPLOY_VERCEL.md`](DEPLOY_VERCEL.md).
+
+## Centrally managed endpoint agents (AVDS)
+
+`avds_agent/` is a modular, independently versioned endpoint agent managed from
+the **AVDS Agents** section of the dashboard. Agents connect outbound only over
+authenticated HTTPS (per-agent Ed25519 keys, short-lived enrollment tokens,
+replay-protected requests), accept only typed allowlisted jobs (no remote
+shell), verify signed policy bundles, and self-update only from signed releases
+with staged activation and automatic rollback. AVDS is an add-on to CivicShield:
+agents also assist the platform's wider workflow (read-only evidence collection
+for assets, assessments, findings and recovery readiness). Simulated agents let
+you demo and test the whole workflow without connecting real hosts.
+
+See [`docs/AVDS_AGENT.md`](docs/AVDS_AGENT.md) for architecture, security
+boundaries, module registry, API reference and agent CLI usage.
+
 ## Detection in one minute
 
 ```bash

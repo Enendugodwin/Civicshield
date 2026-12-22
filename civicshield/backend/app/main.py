@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
 import time
 import uuid
@@ -35,6 +36,7 @@ from app.models.models import (
     ThreatIndicator,
 )
 from app.schemas.schemas import AssetOut, RelationshipOut, ServiceOut
+from app.avds import models as _avds_models  # noqa: F401  (create AVDS tables)
 from app import detection, governance, protector, review, vuln_intel
 from app.detection_rules import router as detection_rules_router
 from app.governance_router import router as governance_router
@@ -57,6 +59,8 @@ Base.metadata.create_all(bind=engine)
 
 # Lightweight additive migration for existing demo DBs (no-op when current).
 def _ensure_columns():
+    if engine.dialect.name != "sqlite":
+        return  # Postgres deployments are migrated via Base.metadata.create_all
     import sqlite3
     with sqlite3.connect(engine.url.database or "./civicshield.db") as conn:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(findings)").fetchall()}
@@ -113,6 +117,21 @@ async def _lifespan(app: FastAPI):
             db.close()
     except Exception:
         pass
+    if os.getenv("CIVICSHIELD_AUTO_SEED", "1").lower() in ("1", "true", "yes"):
+        # Serverless instances start with an empty /tmp database; a fresh
+        # local clone does too. Seed the demo estate only when the DB has
+        # no assets, so existing data is never wiped (seed() deletes).
+        try:
+            db = SessionLocal()
+            try:
+                empty = db.query(Asset).count() == 0
+            finally:
+                db.close()
+            if empty:
+                from app.seed import seed as _seed
+                _seed(os.getenv("CIVICSHIELD_SEED_ENV", "a"))
+        except Exception:
+            pass
     try:
         protector.enable_wal()
     except Exception:
@@ -125,9 +144,10 @@ async def _lifespan(app: FastAPI):
 
 
 app = FastAPI(title="CivicShield", lifespan=_lifespan)
+_CORS_EXTRA = [o.strip() for o in os.getenv("CIVICSHIELD_CORS_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", *_CORS_EXTRA],
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type", "X-Role"],
 )
@@ -141,6 +161,9 @@ except Exception:
 app.include_router(detection_rules_router)
 app.include_router(protector_router)
 app.include_router(governance_router)
+
+from app.avds.router import router as avds_router
+app.include_router(avds_router)
 
 
 def role_of(authorization: str | None = None, x_role: str | None = None) -> str:
@@ -308,6 +331,29 @@ def api_asset_delete(asset_id: int, db: Session = Depends(get_db),
 def api_services(db: Session = Depends(get_db)):
     rows = db.query(Service).order_by(Service.id).all()
     return [ServiceOut(id=r.id, name=r.name, zone=r.zone, population_served=r.population_served) for r in rows]
+
+
+class ServiceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    zone: str = "central"
+    population_served: int = Field(default=0, ge=0)
+    rto_minutes: int = Field(default=240, ge=0)
+    recovery_procedure: str = ""
+
+
+@app.post("/api/services", status_code=201)
+def api_service_create(body: ServiceIn, db: Session = Depends(get_db),
+                       authorization: str | None = Header(default=None), x_role: str | None = Header(default=None)):
+    require_role("operator", role_of(authorization, x_role))
+    r = Service(name=body.name.strip(), zone=body.zone.strip() or "central",
+                population_served=body.population_served, rto_minutes=body.rto_minutes,
+                recovery_procedure=body.recovery_procedure)
+    db.add(r)
+    db.commit()
+    db.refresh(r)
+    audit(db, role_of(authorization, x_role), "service_created", f"id={r.id}")
+    protector.notify_event("topology", f"service {r.id} created")
+    return {"id": r.id}
 
 
 @app.get("/api/relationships", response_model=list[RelationshipOut])
@@ -1350,19 +1396,31 @@ def api_asset_threats(asset_id: int, db: Session = Depends(get_db)):
             "matches": matches}
 
 
-_SYNC_FILE = _Path(__file__).resolve().parent.parent / "data" / "threat_sync.json"
+def _sync_file() -> _Path:
+    """Writable location for the threat-sync record.
+
+    Same serverless constraint as fixpilot_store: the package-data default
+    is read-only on Vercel, so POST /api/threats/sync would 500 there.
+    """
+    override = os.getenv("CIVICSHIELD_DATA_DIR")
+    if override:
+        return _Path(override) / "threat_sync.json"
+    if os.getenv("VERCEL"):
+        return _Path("/tmp/threat_sync.json")
+    return _Path(__file__).resolve().parent.parent / "data" / "threat_sync.json"
 
 
 def _read_sync() -> dict:
     try:
-        return json.loads(_SYNC_FILE.read_text(encoding="utf-8"))
+        return json.loads(_sync_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
 def _write_sync(record: dict) -> dict:
-    _SYNC_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _SYNC_FILE.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    path = _sync_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
 
 
@@ -3144,3 +3202,68 @@ def api_reset(body: DemoResetIn | None = None, db: Session = Depends(get_db),
         return seed((body.env if body else "a"))
     except ValueError as e:
         raise HTTPException(422, str(e))
+
+
+# ---- frontend static files (single-project Vercel deploy) ----
+# build.py compiles the Vite app into frontend/dist. Everything here is
+# registered last (and GET-only) so every /api/* route above keeps
+# priority for all methods, and unknown non-GET paths still 404 exactly
+# as before. Client-side routes (e.g. /findings) fall back to index.html.
+# Skipped when dist has not been built (local API-only dev).
+_DIST = _Path(__file__).resolve().parents[2] / "frontend" / "dist"
+_DIST_INDEX = _DIST / "index.html"
+if _DIST_INDEX.is_file():
+    from fastapi.responses import FileResponse as _FileResponse
+    from fastapi.responses import JSONResponse as _JSONResponse
+
+    _DIST_ROOT = _DIST.resolve()
+
+    def _dist_file(name: str):
+        """A file inside dist, or None (blocks path traversal)."""
+        try:
+            resolved = (_DIST / name).resolve()
+        except Exception:
+            return None
+        if _DIST_ROOT != resolved and _DIST_ROOT not in resolved.parents:
+            return None
+        return resolved if resolved.is_file() else None
+
+    _ASSETS_DIR = _DIST / "assets"
+    if _ASSETS_DIR.is_dir():
+        from fastapi.staticfiles import StaticFiles as _StaticFiles
+        app.mount("/assets", _StaticFiles(directory=str(_ASSETS_DIR)),
+                  name="frontend-assets")
+
+    @app.get("/", include_in_schema=False)
+    async def _frontend_index():
+        return _FileResponse(str(_DIST_INDEX))
+
+    # All-method catch-all (registered last): GET/HEAD serve the UI,
+    # every other method falls through to a JSON 404, exactly as before
+    # this block existed. A GET-only route would answer 405 here and
+    # break the API's 404 contract for unknown POST/PATCH paths.
+    _catchall = app.api_route(
+        "/{full_path:path}",
+        methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"],
+        include_in_schema=False,
+    )
+
+    @_catchall
+    async def _frontend_spa(request: Request, full_path: str):
+        if request.method not in ("GET", "HEAD"):
+            raise HTTPException(404, "Not Found")
+        # Real root-level files (vite.svg, favicon) serve directly;
+        # everything else is a client-side route -> index.html.
+        found = _dist_file(full_path)
+        if found is not None and found != _DIST_INDEX.resolve():
+            return _FileResponse(str(found))
+        return _FileResponse(str(_DIST_INDEX))
+
+    @app.exception_handler(404)
+    async def _spa_fallback(request: Request, exc: HTTPException):
+        path = request.url.path
+        detail = getattr(exc, "detail", "Not Found")
+        if (request.method in ("GET", "HEAD") and _DIST_INDEX.is_file()
+                and not path.startswith("/api") and not path.startswith("/assets")):
+            return _FileResponse(str(_DIST_INDEX))
+        return _JSONResponse({"detail": detail}, status_code=404)

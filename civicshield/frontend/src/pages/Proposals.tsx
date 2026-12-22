@@ -8,6 +8,7 @@ export default function Proposals() {
   const [params] = useSearchParams();
   const [list, setList] = useState<any[]>([]);
   const [assets, setAssets] = useState<any[]>([]);
+  const [services, setServices] = useState<any[]>([]);
   const [rels, setRels] = useState<any[]>([]);
   const [title, setTitle] = useState('');
   const [rationale, setRationale] = useState('');
@@ -17,7 +18,9 @@ export default function Proposals() {
   // change builder state
   const [op, setOp] = useState('remove_edge');
   const [relId, setRelId] = useState('');
+  const [srcType, setSrcType] = useState('asset');
   const [srcId, setSrcId] = useState('');
+  const [tgtType, setTgtType] = useState('asset');
   const [tgtId, setTgtId] = useState('');
   const [relName, setRelName] = useState('depends_on');
   const [assetId, setAssetId] = useState('');
@@ -33,14 +36,16 @@ export default function Proposals() {
 
   const load = async (openId?: number) => {
     try {
-      const [p, a, r] = await Promise.all([
+      const [p, a, s, r] = await Promise.all([
         api.get('/api/architecture/proposals'),
         api.get('/api/assets').catch(() => []),
+        api.get('/api/services').catch(() => []),
         api.get('/api/relationships').catch(() => []),
       ]);
       const items = p.items ?? p ?? [];
       setList(items);
       setAssets(a.items ?? a ?? []);
+      setServices(s.items ?? s ?? []);
       setRels(r.items ?? r ?? []);
       if (openId) {
         const found = items.find((x: any) => x.id === openId);
@@ -72,12 +77,15 @@ export default function Proposals() {
   };
   const addChange = () => act(async () => {
     const payload = op === 'remove_edge' ? { relationship_id: Number(relId) }
-      : op === 'add_edge' ? { source_type: 'asset', source_id: Number(srcId), target_type: 'asset', target_id: Number(tgtId), rel: relName.trim() }
+      : op === 'add_edge' ? { source_type: srcType, source_id: Number(srcId), target_type: tgtType, target_id: Number(tgtId), rel: relName.trim() }
       : { asset_id: Number(assetId), ...(zone ? { zone } : {}), ...(crit ? { criticality: crit } : {}) };
     await api.post(`/api/architecture/proposals/${detail.id}/changes`, { op, payload });
   });
   const simulate = () => act(() => api.post(`/api/architecture/proposals/${detail.id}/simulate`, { must_block: mustBlock, must_keep: mustKeep.map((relationship_id) => ({ relationship_id })) }));
   const assetName = (id: any) => assets.find((a: any) => String(a.id) === String(id))?.name ?? `#${id}`;
+  const endName = (type: string, id: any) => type === 'service'
+    ? (services.find((s: any) => String(s.id) === String(id))?.name ?? `service ${id}`)
+    : assetName(id);
 
   const lastSim = detail?.sim_runs?.length ? detail.sim_runs[detail.sim_runs.length - 1].result : null;
   const draft = detail?.status === 'draft';
@@ -161,18 +169,24 @@ export default function Proposals() {
                   {op === 'remove_edge' && (
                     <select className={sel} value={relId} onChange={(e) => setRelId(e.target.value)} aria-label="Edge to remove">
                       <option value="">Pick an edge…</option>
-                      {rels.filter((r: any) => r.source_type === 'asset' && r.target_type === 'asset').map((r: any) => (
-                        <option key={r.id} value={r.id}>#{r.id} {assetName(r.source_id)} —{r.rel}→ {assetName(r.target_id)}</option>
+                      {rels.map((r: any) => (
+                        <option key={r.id} value={r.id}>#{r.id} {endName(r.source_type, r.source_id)} —{r.rel}→ {endName(r.target_type, r.target_id)}</option>
                       ))}
                     </select>
                   )}
                   {op === 'add_edge' && (
                     <div className="flex flex-wrap gap-2">
+                      <select className={sel} value={srcType} onChange={(e) => { setSrcType(e.target.value); setSrcId(''); }} aria-label="Edge source type">
+                        <option value="asset">asset</option><option value="service">service</option>
+                      </select>
                       <select className={sel} value={srcId} onChange={(e) => setSrcId(e.target.value)} aria-label="Edge source">
-                        <option value="">Source…</option>{assets.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                        <option value="">Source…</option>{(srcType === 'asset' ? assets : services).map((x: any) => <option key={x.id} value={x.id}>{srcType === 'asset' ? (x.hostname || x.name) : x.name}</option>)}
+                      </select>
+                      <select className={sel} value={tgtType} onChange={(e) => { setTgtType(e.target.value); setTgtId(''); }} aria-label="Edge target type">
+                        <option value="asset">asset</option><option value="service">service</option>
                       </select>
                       <select className={sel} value={tgtId} onChange={(e) => setTgtId(e.target.value)} aria-label="Edge target">
-                        <option value="">Target…</option>{assets.map((a: any) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                        <option value="">Target…</option>{(tgtType === 'asset' ? assets : services).map((x: any) => <option key={x.id} value={x.id}>{tgtType === 'asset' ? (x.hostname || x.name) : x.name}</option>)}
                       </select>
                       <select className="input max-w-44" value={relName} onChange={(e) => setRelName(e.target.value)} aria-label="Relation">
                         {['depends_on', 'connects_to', 'authenticates_via', 'manages', 'monitors', 'backs_up', 'serves'].map((r) => <option key={r} value={r}>{r}</option>)}

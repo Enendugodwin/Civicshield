@@ -1,6 +1,6 @@
 import { NavLink } from 'react-router-dom';
 import {
-  Activity, Bot, FileEdit, FileText, Gauge, LayoutDashboard, Network, Radar, RefreshCw,
+  Activity, Bot, Cpu, FileEdit, FileText, Gauge, LayoutDashboard, Network, Radar, RefreshCw,
   Server, Settings, ShieldAlert, ShieldCheck, Siren, Users, Waypoints, Wrench,
 } from 'lucide-react';
 
@@ -36,6 +36,7 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
       { label: 'Remediation', icon: Wrench, to: '/remediation' },
       { label: 'AI Assistant', icon: Bot, to: '/assistant' },
       { label: 'Agent Team', icon: Users, to: '/agents' },
+      { label: 'AVDS Agents', icon: Cpu, to: '/avds-agents' },
     ],
   },
   {

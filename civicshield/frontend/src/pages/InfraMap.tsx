@@ -55,6 +55,11 @@ export default function InfraMap() {
     name: '', kind: 'switch', hostname: '', owner: 'net-team', zone: 'core',
     criticality: 'high', status: 'operational', os_name: '',
   });
+  const [showSvc, setShowSvc] = useState(false);
+  const [addingSvc, setAddingSvc] = useState(false);
+  const [svc, setSvc] = useState({
+    name: '', zone: 'central', population_served: '', rto_minutes: '240', recovery_procedure: 'backup',
+  });
 
   const load = () => {
     setLoading(true);
@@ -149,6 +154,28 @@ export default function InfraMap() {
     }
   };
 
+  const addService = async () => {
+    if (!svc.name.trim()) return;
+    setErr(''); setNotice(''); setAddingSvc(true);
+    try {
+      const created: any = await api.post('/api/services', {
+        name: svc.name.trim(),
+        zone: svc.zone.trim() || 'central',
+        population_served: Number(svc.population_served) || 0,
+        rto_minutes: Number(svc.rto_minutes) || 240,
+        recovery_procedure: svc.recovery_procedure.trim(),
+      });
+      setNotice(`Added ${svc.name.trim()} as service #${created.id}. Link it to its assets with the relationship picker below.`);
+      setSvc({ name: '', zone: 'central', population_served: '', rto_minutes: '240', recovery_procedure: 'backup' });
+      setShowSvc(false);
+      load();
+    } catch (e: any) {
+      setErr(String(e?.message ?? e));
+    } finally {
+      setAddingSvc(false);
+    }
+  };
+
   const addRel = async () => {
     setErr('');
     try {
@@ -207,11 +234,14 @@ export default function InfraMap() {
       actions={
         <>
           <span className="text-[11px] text-slate-500">{assets.length} assets · {edges.length} relationships</span>
-          <button className="btn-sec" onClick={() => { setShowImport((v) => !v); setShowAdd(false); }} aria-expanded={showImport}>
+          <button className="btn-sec" onClick={() => { setShowImport((v) => !v); setShowAdd(false); setShowSvc(false); }} aria-expanded={showImport}>
             <Upload size={14} aria-hidden="true" /> {showImport ? 'Close import' : 'Import inventory'}
           </button>
-          <button className="btn" onClick={() => setShowAdd((v) => !v)} aria-expanded={showAdd}>
+          <button className="btn" onClick={() => { setShowAdd((v) => !v); setShowImport(false); setShowSvc(false); }} aria-expanded={showAdd}>
             <Plus size={14} aria-hidden="true" /> {showAdd ? 'Close form' : 'Add device'}
+          </button>
+          <button className="btn" onClick={() => { setShowSvc((v) => !v); setShowImport(false); setShowAdd(false); }} aria-expanded={showSvc}>
+            <Plus size={14} aria-hidden="true" /> {showSvc ? 'Close form' : 'Add service'}
           </button>
         </>
       }>
@@ -271,6 +301,43 @@ export default function InfraMap() {
             <button className="btn-sec" onClick={() => setShowAdd(false)} disabled={adding}>Cancel</button>
             <span className="text-[10px] text-slate-500">
               Requires operator or admin role. A new device starts with no evidence, so detection will report UNKNOWN until the collector runs.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {showSvc && (
+        <div className="card grid gap-2">
+          <div>
+            <h2 className="text-[13px]">Add an essential service to the map</h2>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Registers a service area (water delivery zone, billing, clinic feeder) and draws it as a dashed node. Use the relationship picker below to record which assets it depends on.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="grid gap-1 text-[11px] text-slate-500">Service name *
+              <input className="input" value={svc.name} onChange={(e) => setSvc({ ...svc, name: e.target.value })} placeholder="North Clinic Feeder" />
+            </label>
+            <label className="grid gap-1 text-[11px] text-slate-500">Zone
+              <input className="input" value={svc.zone} onChange={(e) => setSvc({ ...svc, zone: e.target.value })} placeholder="central" />
+            </label>
+            <label className="grid gap-1 text-[11px] text-slate-500">Population served
+              <input className="input font-mono" inputMode="numeric" value={svc.population_served} onChange={(e) => setSvc({ ...svc, population_served: e.target.value })} placeholder="3200" />
+            </label>
+            <label className="grid gap-1 text-[11px] text-slate-500">RTO (minutes)
+              <input className="input font-mono" inputMode="numeric" value={svc.rto_minutes} onChange={(e) => setSvc({ ...svc, rto_minutes: e.target.value })} placeholder="240" />
+            </label>
+            <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2 lg:col-span-4">Recovery procedure
+              <input className="input" value={svc.recovery_procedure} onChange={(e) => setSvc({ ...svc, recovery_procedure: e.target.value })} placeholder="backup" />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button className="btn" onClick={addService} disabled={addingSvc || !svc.name.trim()}>
+              {addingSvc ? 'Adding…' : 'Add service'}
+            </button>
+            <button className="btn-sec" onClick={() => setShowSvc(false)} disabled={addingSvc}>Cancel</button>
+            <span className="text-[10px] text-slate-500">
+              Requires operator or admin role. New services appear below the asset grid and in blast-radius calculations.
             </span>
           </div>
         </div>

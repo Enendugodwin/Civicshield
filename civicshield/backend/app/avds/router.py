@@ -1,0 +1,473 @@
+"""FastAPI routes for AVDS: admin/operator management + agent protocol."""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app import governance
+from app.avds import service
+from app.avds.models import (
+    AVDSAgent, AVDSEnrollmentToken, AVDSJob, AVDSRelease, AVDSRollout,
+    AVDSTelemetry, AVDSUpdateHistory,
+)
+from app.database import get_db
+from app.security import require_role, role_of
+
+router = APIRouter(prefix="/api/avds", tags=["avds"])
+
+
+# ---------------------------------------------------------------------------
+# Auth helpers (demo role headers shared with the rest of CivicShield)
+# ---------------------------------------------------------------------------
+
+
+def _actor(request: Request, minimum: str) -> str:
+    auth = request.headers.get("authorization")
+    x_role = request.headers.get("x-role")
+    role = role_of(auth, x_role)
+    require_role(minimum, role)
+    return governance.actor_of(auth, x_role, request.headers.get("x-user"))
+
+
+def _parse_json(body: bytes) -> Dict[str, Any]:
+    try:
+        data = json.loads(body.decode("utf-8") or "{}")
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(422, "invalid JSON body")
+    if not isinstance(data, dict):
+        raise HTTPException(422, "JSON body must be an object")
+    return data
+
+
+def _get_agent(db: Session, agent_id: str) -> AVDSAgent:
+    agent = db.get(AVDSAgent, agent_id)
+    if agent is None:
+        raise HTTPException(404, "agent not found")
+    return agent
+
+
+# ---------------------------------------------------------------------------
+# Management API (GUI)
+# ---------------------------------------------------------------------------
+
+
+class TokenIn(BaseModel):
+    label: str = Field(default="", max_length=120)
+    ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    max_uses: int = Field(default=1, ge=1, le=100)
+    group_name: str = Field(default="default", max_length=64)
+    note: str = Field(default="", max_length=500)
+
+
+class ConfigIn(BaseModel):
+    config: Dict[str, Any]
+
+
+class ModulesIn(BaseModel):
+    modules: Dict[str, bool]
+
+
+class JobIn(BaseModel):
+    job_type: str
+    params: Dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str = Field(default="", max_length=128)
+
+
+class ReleaseIn(BaseModel):
+    version: str
+    os: str
+    arch: str
+    notes: str = Field(default="", max_length=500)
+    artifact_base64: Optional[str] = None
+    compatible_from: str = Field(default="", max_length=32)
+    compatible_to: str = Field(default="", max_length=32)
+
+
+class RolloutIn(BaseModel):
+    name: str = Field(default="", max_length=160)
+    release_id: str
+    mode: str = "single"
+    agent_ids: List[str] = Field(default_factory=list)
+    group_name: str = Field(default="", max_length=64)
+    canary_count: int = Field(default=1, ge=1, le=100)
+
+
+class BindAssetIn(BaseModel):
+    asset_id: int = Field(ge=1)
+
+
+@router.get("/overview")
+def api_overview(request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    return service.overview(db)
+
+
+@router.get("/agents")
+def api_agents(request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    now = time.time()
+    agents = db.query(AVDSAgent).order_by(AVDSAgent.enrolled_at.desc()).all()
+    out = []
+    for a in agents:
+        d = service.serialize_agent(a, now)
+        d["asset"] = service.link_info(db, a.id)
+        out.append(d)
+    return out
+
+
+@router.get("/agents/{agent_id}")
+def api_agent_detail(agent_id: str, request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    return service.agent_detail(db, _get_agent(db, agent_id))
+
+
+@router.post("/agents/{agent_id}/bind-asset")
+def api_agent_bind_asset(agent_id: str, body: BindAssetIn, request: Request,
+                         db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    agent = _get_agent(db, agent_id)
+    return service.bind_agent_asset(db, agent, body.asset_id, actor)
+
+
+@router.post("/enrollment-tokens", status_code=201)
+def api_create_token(body: TokenIn, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    return service.create_enrollment_token(db, actor, label=body.label, ttl_seconds=body.ttl_seconds,
+                                           max_uses=body.max_uses, group_name=body.group_name,
+                                           note=body.note)
+
+
+@router.get("/enrollment-tokens")
+def api_list_tokens(request: Request, db: Session = Depends(get_db)):
+    _actor(request, "admin")
+    rows = db.query(AVDSEnrollmentToken).order_by(AVDSEnrollmentToken.id.desc()).limit(50).all()
+    return [{"id": r.id, "label": r.label, "group_name": r.group_name, "created_by": r.created_by,
+             "created_at": r.created_at, "expires_at": r.expires_at, "max_uses": r.max_uses,
+             "uses": r.uses, "revoked": bool(r.revoked), "note": r.note} for r in rows]
+
+
+@router.post("/agents/{agent_id}/revoke")
+def api_revoke_agent(agent_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    return service.revoke_agent(db, _get_agent(db, agent_id), actor)
+
+
+@router.patch("/agents/{agent_id}/config")
+def api_agent_config(agent_id: str, body: ConfigIn, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    return service.update_agent_config(db, _get_agent(db, agent_id), actor, body.config)
+
+
+@router.patch("/agents/{agent_id}/modules")
+def api_agent_modules(agent_id: str, body: ModulesIn, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    return service.update_agent_modules(db, _get_agent(db, agent_id), actor, body.modules)
+
+
+@router.post("/agents/{agent_id}/policy/refresh")
+def api_agent_policy_refresh(agent_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "operator")
+    agent = _get_agent(db, agent_id)
+    job = service.create_job(db, agent, "POLICY_SYNC", {}, actor,
+                             idempotency_key=f"policy-refresh-{int(time.time() * 1000)}")
+    return service.serialize_job(job)
+
+
+@router.post("/agents/{agent_id}/jobs", status_code=201)
+def api_agent_job_create(agent_id: str, body: JobIn, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "operator")
+    agent = _get_agent(db, agent_id)
+    job = service.create_job(db, agent, body.job_type, body.params, actor,
+                             idempotency_key=body.idempotency_key)
+    return service.serialize_job(job)
+
+
+@router.post("/agents/{agent_id}/restart")
+def api_agent_restart(agent_id: str, request: Request, db: Session = Depends(get_db)):
+    """Admin requests are queued immediately; operator requests await admin approval."""
+    role = role_of(request.headers.get("authorization"), request.headers.get("x-role"))
+    require_role("operator", role)
+    actor = governance.actor_of(request.headers.get("authorization"),
+                                request.headers.get("x-role"), request.headers.get("x-user"))
+    agent = _get_agent(db, agent_id)
+    is_admin = role == "admin"
+    job = service.create_job(db, agent, "AGENT_RESTART", {}, actor,
+                             approved_by=actor if is_admin else "",
+                             bypass_approval=is_admin)
+    return service.serialize_job(job)
+
+
+@router.post("/agents/{agent_id}/rollback")
+def api_agent_rollback(agent_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    agent = _get_agent(db, agent_id)
+    job = service.create_job(db, agent, "AGENT_ROLLBACK", {}, actor,
+                             approved_by=actor, bypass_approval=True)
+    return service.serialize_job(job)
+
+
+@router.post("/agents/{agent_id}/uninstall")
+def api_agent_uninstall(agent_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    agent = _get_agent(db, agent_id)
+    job = service.create_job(db, agent, "AGENT_UNINSTALL", {"confirm": True}, actor,
+                             approved_by=actor, bypass_approval=True)
+    agent.uninstall_requested = 1
+    agent.updated_at = time.time()
+    db.commit()
+    service.add_telemetry(db, agent.id, "lifecycle", "warning", "controlled uninstall requested",
+                          {"job_id": job.id, "by": actor})
+    service._audit(db, actor, "avds.agent.uninstall_requested", f"agent_id={agent.id} job_id={job.id}")
+    return service.serialize_job(job)
+
+
+@router.get("/agents/{agent_id}/telemetry")
+def api_agent_telemetry(agent_id: str, request: Request, limit: int = 100,
+                        db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    _get_agent(db, agent_id)
+    limit = max(1, min(500, limit))
+    rows = (db.query(AVDSTelemetry).filter(AVDSTelemetry.agent_id == agent_id)
+            .order_by(AVDSTelemetry.id.desc()).limit(limit).all())
+    return [service.serialize_telemetry(r) for r in reversed(rows)]
+
+
+@router.get("/jobs")
+def api_jobs(request: Request, agent_id: str = "", status: str = "", limit: int = 200,
+             db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    q = db.query(AVDSJob)
+    if agent_id:
+        q = q.filter(AVDSJob.agent_id == agent_id)
+    if status:
+        q = q.filter(AVDSJob.status == status)
+    rows = q.order_by(AVDSJob.created_at.desc()).limit(max(1, min(500, limit))).all()
+    return [service.serialize_job(j) for j in rows]
+
+
+@router.get("/jobs/{job_id}")
+def api_job_detail(job_id: str, request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    job = db.get(AVDSJob, job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    return service.serialize_job(job)
+
+
+@router.post("/jobs/{job_id}/approve")
+def api_job_approve(job_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    job = db.get(AVDSJob, job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    return service.serialize_job(service.approve_job(db, job, actor))
+
+
+@router.post("/jobs/{job_id}/reject")
+def api_job_reject(job_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    job = db.get(AVDSJob, job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    return service.serialize_job(service.reject_job(db, job, actor))
+
+
+@router.post("/jobs/{job_id}/cancel")
+def api_job_cancel(job_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    job = db.get(AVDSJob, job_id)
+    if job is None:
+        raise HTTPException(404, "job not found")
+    return service.serialize_job(service.cancel_job(db, job, actor))
+
+
+@router.get("/releases")
+def api_releases(request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    rows = db.query(AVDSRelease).order_by(AVDSRelease.created_at.desc()).all()
+    return [service.serialize_release(r) for r in rows]
+
+
+@router.post("/releases", status_code=201)
+def api_release_create(body: ReleaseIn, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    row = service.create_release(db, actor, version=body.version, os_name=body.os,
+                                 arch=body.arch, notes=body.notes,
+                                 artifact_b64=body.artifact_base64,
+                                 compatible_from=body.compatible_from,
+                                 compatible_to=body.compatible_to)
+    return service.serialize_release(row)
+
+
+@router.get("/releases/{release_id}")
+def api_release_detail(release_id: str, request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    row = db.get(AVDSRelease, release_id)
+    if row is None:
+        raise HTTPException(404, "release not found")
+    return service.serialize_release(row)
+
+
+@router.get("/rollouts")
+def api_rollouts(request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    rows = db.query(AVDSRollout).order_by(AVDSRollout.created_at.desc()).all()
+    return [service.serialize_rollout(db, r) for r in rows]
+
+
+@router.post("/rollouts", status_code=201)
+def api_rollout_create(body: RolloutIn, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    return service.create_rollout(db, actor, name=body.name, release_id=body.release_id,
+                                  mode=body.mode, agent_ids=body.agent_ids,
+                                  group_name=body.group_name, canary_count=body.canary_count)
+
+
+@router.get("/rollouts/{rollout_id}")
+def api_rollout_detail(rollout_id: str, request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    ro = db.get(AVDSRollout, rollout_id)
+    if ro is None:
+        raise HTTPException(404, "rollout not found")
+    return service.serialize_rollout(db, ro)
+
+
+@router.post("/rollouts/{rollout_id}/pause")
+def api_rollout_pause(rollout_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    ro = db.get(AVDSRollout, rollout_id)
+    if ro is None:
+        raise HTTPException(404, "rollout not found")
+    return service.pause_rollout(db, ro, actor)
+
+
+@router.post("/rollouts/{rollout_id}/resume")
+def api_rollout_resume(rollout_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    ro = db.get(AVDSRollout, rollout_id)
+    if ro is None:
+        raise HTTPException(404, "rollout not found")
+    return service.resume_rollout(db, ro, actor)
+
+
+@router.post("/rollouts/{rollout_id}/cancel")
+def api_rollout_cancel(rollout_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    ro = db.get(AVDSRollout, rollout_id)
+    if ro is None:
+        raise HTTPException(404, "rollout not found")
+    return service.cancel_rollout(db, ro, actor)
+
+
+@router.post("/rollouts/{rollout_id}/promote")
+def api_rollout_promote(rollout_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    ro = db.get(AVDSRollout, rollout_id)
+    if ro is None:
+        raise HTTPException(404, "rollout not found")
+    return service.promote_rollout(db, ro, actor)
+
+
+@router.get("/updates")
+def api_updates(request: Request, agent_id: str = "", limit: int = 100,
+                db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    q = db.query(AVDSUpdateHistory)
+    if agent_id:
+        q = q.filter(AVDSUpdateHistory.agent_id == agent_id)
+    rows = q.order_by(AVDSUpdateHistory.id.desc()).limit(max(1, min(500, limit))).all()
+    return [service.serialize_update(r) for r in rows]
+
+
+@router.get("/telemetry")
+def api_telemetry(request: Request, agent_id: str = "", level: str = "", limit: int = 200,
+                  db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    q = db.query(AVDSTelemetry)
+    if agent_id:
+        q = q.filter(AVDSTelemetry.agent_id == agent_id)
+    if level:
+        q = q.filter(AVDSTelemetry.level == level)
+    rows = q.order_by(AVDSTelemetry.id.desc()).limit(max(1, min(1000, limit))).all()
+    return [service.serialize_telemetry(r) for r in reversed(rows)]
+
+
+# ---------------------------------------------------------------------------
+# Agent-facing protocol (outbound-first, authenticated per request)
+# ---------------------------------------------------------------------------
+
+
+async def _agent_ctx(request: Request, db: Session = Depends(get_db)):
+    body = await request.body()
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    agent = service.authenticate_agent(db, request.method, request.url.path, body, headers)
+    return agent, body
+
+
+@router.post("/agent/enroll")
+async def agent_enroll(request: Request, db: Session = Depends(get_db)):
+    body = _parse_json(await request.body())
+    return service.enroll_agent(db, body)
+
+
+@router.post("/agent/heartbeat")
+def agent_heartbeat(ctx=Depends(_agent_ctx), db: Session = Depends(get_db)):
+    agent, raw = ctx
+    return service.handle_heartbeat(db, agent, _parse_json(raw))
+
+
+@router.get("/agent/policy")
+def agent_policy(ctx=Depends(_agent_ctx), db: Session = Depends(get_db)):
+    agent, _raw = ctx
+    return service.get_agent_policy(db, agent)
+
+
+@router.post("/agent/jobs/poll")
+def agent_poll(ctx=Depends(_agent_ctx), db: Session = Depends(get_db)):
+    agent, raw = ctx
+    body = _parse_json(raw)
+    jobs = service.poll_jobs_for_agent(db, agent, body.get("max_jobs", 5))
+    return {"jobs": jobs, "server_time": time.time()}
+
+
+@router.post("/agent/jobs/{job_id}/result")
+def agent_job_result(job_id: str, ctx=Depends(_agent_ctx), db: Session = Depends(get_db)):
+    agent, raw = ctx
+    return service.record_job_result(db, agent, job_id, _parse_json(raw))
+
+
+@router.post("/agent/telemetry")
+def agent_telemetry(ctx=Depends(_agent_ctx), db: Session = Depends(get_db)):
+    agent, raw = ctx
+    return service.record_agent_telemetry(db, agent, _parse_json(raw))
+
+
+@router.post("/agent/credentials/rotate")
+def agent_rotate(ctx=Depends(_agent_ctx), db: Session = Depends(get_db)):
+    agent, raw = ctx
+    body = _parse_json(raw)
+    return service.rotate_agent_key(db, agent, str(body.get("public_key") or ""))
+
+
+@router.get("/agent/releases/{release_id}/manifest")
+def agent_release_manifest(release_id: str, ctx=Depends(_agent_ctx), db: Session = Depends(get_db)):
+    row = db.get(AVDSRelease, release_id)
+    if row is None:
+        raise HTTPException(404, "release not found")
+    return service.release_manifest(row)
+
+
+@router.get("/agent/releases/{release_id}/artifact")
+def agent_release_artifact(release_id: str, ctx=Depends(_agent_ctx), db: Session = Depends(get_db)):
+    row = db.get(AVDSRelease, release_id)
+    if row is None:
+        raise HTTPException(404, "release not found")
+    return Response(content=service.release_artifact_bytes(row),
+                    media_type="application/octet-stream",
+                    headers={"X-AVDS-Release-Sha256": row.sha256,
+                             "X-AVDS-Release-Version": row.version})

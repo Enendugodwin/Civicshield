@@ -32,7 +32,20 @@ TIMEOUT_SECONDS = 8
 MAX_BYTES = 2 * 1024 * 1024
 KEV_TTL = 24 * 3600
 NVD_TTL = 7 * 24 * 3600
-_CACHE_PATH = Path(__file__).parents[1] / "data" / "web_context_cache.json"
+CACHE_FILENAME = "web_context_cache.json"
+
+
+def default_cache_path() -> Path:
+    """Writable cache location (mirrors fixpilot_store / vuln_intel)."""
+    override = os.environ.get("CIVICSHIELD_DATA_DIR")
+    if override:
+        return Path(override) / CACHE_FILENAME
+    if os.environ.get("VERCEL"):
+        return Path("/tmp") / CACHE_FILENAME
+    return Path(__file__).parents[1] / "data" / CACHE_FILENAME
+
+
+_CACHE_PATH = default_cache_path()
 
 _mem: dict[str, tuple[float, dict]] = {}
 

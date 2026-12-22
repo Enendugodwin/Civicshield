@@ -1,0 +1,28 @@
+# Keep build contexts small and never bake secrets, local DBs or node_modules
+# into the image.
+**/.git
+**/.env
+**/.env.*
+.gitignore
+.vercel
+**/.venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.pytest_cache
+**/node_modules
+**/dist
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.db-journal
+**/*.log
+backend/data
+backend/tests
+tests
+docs
+sample-data
+pitch.md
+*.bat
+README.md
+DEPLOY_VERCEL.md

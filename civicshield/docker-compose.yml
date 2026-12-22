@@ -1,10 +1,44 @@
-version: "3.8"
+# CivicShield — single-app Docker Compose stack.
+#
+# The compose project is named `civicshield` so its container, network and
+# volume never collide with other apps on the same VPS. Only the published
+# port is shared; change CIVICSHIELD_PORT (and/or CIVICSHIELD_BIND) in .env
+# when co-hosting. See docs/DEPLOY_ORACLE_VPS.md.
+name: civicshield
+
 services:
-  backend:
-    build: ./backend
+  civicshield:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: civicshield:latest
+    container_name: civicshield
+    restart: unless-stopped
     ports:
-      - "8000:8000"
-    env_file:
-      - .env.example
+      - "${CIVICSHIELD_BIND:-0.0.0.0}:${CIVICSHIELD_PORT:-8080}:8000"
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////data/civicshield.db}
+      CIVICSHIELD_DATA_DIR: /data
+      CIVICSHIELD_AUTO_SEED: ${CIVICSHIELD_AUTO_SEED:-1}
+      CIVICSHIELD_SEED_ENV: ${CIVICSHIELD_SEED_ENV:-a}
+      CIVICSHIELD_CORS_ORIGINS: ${CIVICSHIELD_CORS_ORIGINS:-}
+      CIVICSHIELD_AI_PROVIDER: ${CIVICSHIELD_AI_PROVIDER:-mock}
+      META_API_KEY: ${META_API_KEY:-}
+      META_API_BASE_URL: ${META_API_BASE_URL:-https://api.meta.com/v1}
+      META_MODEL_ID: ${META_MODEL_ID:-muse-spark}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-15}
+      AI_MAX_RETRIES: ${AI_MAX_RETRIES:-1}
+      WEB_CONTEXT_ENABLED: ${WEB_CONTEXT_ENABLED:-1}
+      PROTECTOR_ENABLED: ${PROTECTOR_ENABLED:-1}
+      PROTECTOR_INTERVAL_SECONDS: ${PROTECTOR_INTERVAL_SECONDS:-3600}
     volumes:
-      - ./sample-data:/app/sample-data
+      - civicshield-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  civicshield-data:
+    name: civicshield-data

@@ -31,7 +31,25 @@ if str(_ROOT) not in sys.path:
 import baseline_guard  # noqa: E402
 
 ADVISORY_PATH = _HERE.parent / "advisories.json"
-CACHE_PATH = _HERE.parents[1] / "data" / "osv_cache.json"
+CACHE_FILENAME = "osv_cache.json"
+
+
+def default_cache_path() -> Path:
+    """Writable location for the OSV response cache.
+
+    Same serverless constraint as fixpilot_store: the package-data default
+    is read-only on Vercel, so saving enrichment results would raise and
+    turn online detection runs into HTTP 500s.
+    """
+    override = os.environ.get("CIVICSHIELD_DATA_DIR")
+    if override:
+        return Path(override) / CACHE_FILENAME
+    if os.environ.get("VERCEL"):
+        return Path("/tmp") / CACHE_FILENAME
+    return _HERE.parents[1] / "data" / CACHE_FILENAME
+
+
+CACHE_PATH = default_cache_path()
 CACHE_TTL_SECONDS = 7 * 24 * 3600
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 

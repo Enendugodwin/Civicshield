@@ -1,0 +1,14 @@
+# Files that must never be uploaded to a Vercel deployment.
+# (Also keeps `vercel deploy` from the working tree lean.)
+backend/.venv/
+backend/__pycache__/
+backend/**/__pycache__/
+*.db
+*.db-shm
+*.db-wal
+*.log
+**/.env
+frontend/node_modules/
+.pytest_cache/
+backend/.pytest_cache/
+backend/tests/
