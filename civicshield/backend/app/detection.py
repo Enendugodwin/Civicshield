@@ -233,11 +233,12 @@ def run_detection(db: Session, asset_ids: Optional[List[int]] = None, online: bo
             "impacted_services": scored.impacted_services,
         })
 
-    # Resolve CVE findings that no longer match the current software inventory.
+    # Resolve vulnerability findings that no longer match the current software inventory.
+    vuln_prefixes = ("CVE-", "UBUNTU-CVE-", "DEBIAN-CVE-", "USN-", "GHSA-", "DSA-")
     for asset in assets:
-        for old in (db.query(Finding)
-                    .filter(Finding.asset_id == str(asset.id),
-                            Finding.rule_id.like("CVE-%")).all()):
+        for old in db.query(Finding).filter(Finding.asset_id == str(asset.id)).all():
+            if not str(old.rule_id).upper().startswith(vuln_prefixes):
+                continue
             if (str(asset.id), old.rule_id) not in current_vulns and \
                     (old.workflow or "open") not in ("resolved", "false_positive"):
                 old.workflow = "resolved"
@@ -325,7 +326,7 @@ def posture(db: Session) -> Dict[str, Any]:
                       "scope": getattr(last_run, "scope", "all") or "all"} if last_run else None),
         "limitations": (
             "A current evidence record is not a guarantee of safety. Checks are read-only, "
-            "version matching does not prove exploitability, and the bundled advisory set is a demo snapshot."
+            "and version matches are evidence to verify against vendor advisories, not proof of exploitability."
         ),
     }
 

@@ -59,7 +59,7 @@ class BasePlatform:
         if not quick:
             sw = self.collect_software()
             if sw:
-                evidence["software"] = sw[:80]
+                evidence["software"] = sw[:2000]
         try:
             net = self.collect_network()
             if isinstance(net, dict) and net:

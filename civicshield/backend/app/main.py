@@ -262,8 +262,8 @@ def audit(db: Session, actor: str, action: str, detail: str = ""):
 
 
 def _finding_source(rule_id: str) -> str:
-    rid = str(rule_id or "")
-    if rid.startswith("CVE-"):
+    rid = str(rule_id or "").upper()
+    if rid.startswith(("CVE-", "UBUNTU-CVE-", "DEBIAN-CVE-", "USN-", "GHSA-", "DSA-")):
         return "vulnerability"
     if rid.startswith("AR-"):
         return "architecture"
@@ -1164,7 +1164,7 @@ def api_incident_report(iid: int, db: Session = Depends(get_db)):
                 steps.append(s)
     decisions = [e["detail"] for e in detail["events"] if e["kind"] == "decision"]
     return {**detail, "containment": steps, "decisions": decisions,
-            "synthetic_note": "Demo records are simulated; disruptive actions require human approval and never execute automatically."}
+            "synthetic_note": "Disruptive containment actions require human approval and are never executed automatically."}
 
 
 @app.get("/api/audit")
@@ -1204,13 +1204,17 @@ def api_review_posture(focus: str = "all", audience: str = "technical",
 @app.get("/api/reports/posture")
 def api_reports_posture(db: Session = Depends(get_db)):
     """Executive posture report: aggregate counts, top risks, readiness â€” with provenance metadata."""
+    from app import tenants as _tenants
     findings = api_findings(db)
     services = api_services(db)
     ready = api_recovery_readiness(db)["services"]
-    top = sorted(findings, key=lambda f: f["score"], reverse=True)[:5]
-    open_wf = sum(1 for f in findings if f.get("workflow") == "open")
-    return {"report": "executive-posture", "generated_at": time.time(), "source": "civicshield-demo",
-            "simulated": True,
+    open_rows = [f for f in findings if str(f.get("workflow") or "open") not in ("resolved", "false_positive")]
+    top = sorted(open_rows, key=lambda f: f["score"], reverse=True)[:5]
+    open_wf = len(open_rows)
+    is_demo = _tenants.get_tenant() == "demo"
+    return {"report": "executive-posture", "generated_at": time.time(),
+            "source": "civicshield-demo" if is_demo else "civicshield",
+            "simulated": is_demo,
             "assets": db.query(Asset).filter(Asset.retired == 0).count(),
             "findings_total": len(findings), "findings_open": open_wf,
             "services": [{"service": s.name, "zone": s.zone, "population_served": s.population_served} for s in services],
@@ -1218,44 +1222,37 @@ def api_reports_posture(db: Session = Depends(get_db)):
                            "priority": f["priority"], "workflow": f.get("workflow")} for f in top],
             "recovery_readiness": [{"service": s["service"], "ready": s["ready"],
                                     "failed_criteria": s["failed_criteria"]} for s in ready],
-            "limitations": "Synthetic demo data. Scores are deterministic v1 model outputs, not CVSS."}
+            "limitations": "Scores are deterministic v1 model outputs, not CVSS; findings reflect collected evidence."}
 
 
 @app.get("/api/reports/threats")
 def api_reports_threats(format: str = "json", db: Session = Depends(get_db)):
-    """Threat exposure report: JSON by default, CSV with formula-guard (?format=csv)."""
+    """Threat exposure report (OSV.dev + curated): JSON or guarded CSV."""
     import csv
     import io
     from fastapi.responses import PlainTextResponse
-    from app import vuln_intel
-    advisories = []
-    for adv in vuln_intel._advisories():
-        confirmed, potential, unevaluated = _advisory_exposure(db, adv)
-        advisories.append({
-            "id": adv.id, "title": adv.title, "severity": adv.severity,
-            "cvss": adv.cvss, "known_exploited": adv.known_exploited,
-            "fixed": adv.fixed, "url": adv.url,
-            "confirmed": confirmed, "potential": potential, "unevaluated": unevaluated,
-        })
+    payload = _threat_exposure_payload(db)
+    advisories = payload["advisories"]
     if format == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["advisory_id", "title", "severity", "cvss", "known_exploited",
+        w.writerow(["advisory_id", "source", "title", "severity", "known_exploited",
                     "match", "asset_id", "asset_name", "package", "version", "fixed", "url"])
         for adv in advisories:
             for match, entries in (("confirmed", adv["confirmed"]), ("potential", adv["potential"])):
                 for e in entries:
-                    w.writerow([_csv_cell(adv["id"]), _csv_cell(adv["title"]),
-                                _csv_cell(adv["severity"]), adv["cvss"],
-                                adv["known_exploited"], match,
+                    w.writerow([_csv_cell(adv["id"]), _csv_cell(adv.get("source", "")),
+                                _csv_cell(adv["title"]), _csv_cell(adv["severity"]),
+                                adv.get("known_exploited", False), match,
                                 _csv_cell(e["asset_id"]), _csv_cell(e["asset_name"]),
                                 _csv_cell(e["package"]), _csv_cell(e["version"]),
-                                _csv_cell(adv["fixed"]), _csv_cell(adv["url"])])
+                                _csv_cell(adv.get("fixed", "")), _csv_cell(adv.get("url", ""))])
         return PlainTextResponse(buf.getvalue(), media_type="text/csv")
     if format != "json":
         raise HTTPException(422, "format must be json or csv")
-    return {"generated_at": time.time(), "snapshot": vuln_intel.snapshot()["snapshot"],
-            "source": "bundled", "advisories": advisories}
+    return {"generated_at": time.time(), "snapshot": payload["snapshot"],
+            "source": payload["source"], "counts": payload["counts"],
+            "advisories": advisories}
 
 
 @app.get("/api/reports/{rtype}")
@@ -1359,34 +1356,104 @@ def _advisory_exposure(db: Session, adv) -> tuple[list, list, list]:
     confirmed, potential, unevaluated = [], [], []
     for a in db.query(Asset).filter(Asset.retired == 0).all():
         aid, aname = str(a.id), a.name or ""
-        pkgs = vuln_intel.normalize_software(detection._evidence(a))
+        ev = detection._evidence(a)
+        pkgs = vuln_intel.normalize_software(ev)
         if not pkgs:
             unevaluated.append({"asset_id": aid, "asset_name": aname})
             continue
+        if vuln_intel.osv_cache_covers(ev):
+            continue  # OSV.dev is authoritative for this asset's OS/language packages
         c, p = _match_packages(adv, pkgs, aid, aname)
         confirmed.extend(c)
         potential.extend(p)
     return confirmed, potential, unevaluated
 
 
-@app.get("/api/threats/exposure")
-def api_threat_exposure(db: Session = Depends(get_db)):
-    """Exposure of active assets to bundled threat advisories (offline-safe)."""
+def _threat_exposure_payload(db: Session) -> dict:
+    """Real advisory exposure: OSV.dev synced matches + curated CVE catalog."""
+    from app import detection as _det
     from app import vuln_intel
-    advisories = []
+    by_id: dict = {}
     for adv in vuln_intel._advisories():
         confirmed, potential, unevaluated = _advisory_exposure(db, adv)
-        advisories.append({
+        by_id[adv.id] = {
             "id": adv.id, "title": adv.title, "severity": adv.severity,
             "cvss": adv.cvss, "known_exploited": adv.known_exploited,
             "fixed": adv.fixed, "url": adv.url, "limitation": adv.limitation,
             "recommended_action": (
                 f"Upgrade {adv.product} to {adv.fixed} or later following the vendor "
                 f"advisory. Compensating control until patched: {adv.limitation}"),
-            "confirmed": confirmed, "potential": potential, "unevaluated": unevaluated,
-        })
-    return {"snapshot": vuln_intel.snapshot()["snapshot"], "source": "bundled",
-            "advisories": advisories}
+            "confirmed": confirmed, "potential": potential,
+            "unevaluated": unevaluated, "source": "curated",
+        }
+    assets = db.query(Asset).filter(Asset.retired == 0).all()
+    for a in assets:
+        ev = _det._evidence(a)
+        os_name = str((ev.get("os") or {}).get("name") or a.os_name or "") if isinstance(ev.get("os"), dict) else str(a.os_name or "")
+        pkgs = vuln_intel.normalize_software(ev)
+        for c in vuln_intel.cached_osv_advisories(pkgs, os_name=os_name):
+            aid = str(c.get("id"))
+            entry = by_id.get(aid)
+            if entry is None:
+                entry = {
+                    "id": aid, "title": c.get("title") or aid,
+                    "severity": c.get("severity") or "medium",
+                    "cvss": c.get("cvss") or 0,
+                    "known_exploited": bool(c.get("known_exploited")),
+                    "fixed": c.get("fixed") or "vendor-fixed release",
+                    "url": c.get("url") or "",
+                    "limitation": c.get("limitation") or "",
+                    "recommended_action": (
+                        f"Update {c.get('package')} from {c.get('version')} to "
+                        f"{c.get('fixed')} or later; verify the vendor advisory."),
+                    "confirmed": [], "potential": [], "unevaluated": [],
+                    "source": "OSV.dev",
+                }
+                if c.get("osv_id"):
+                    entry["osv_id"] = c["osv_id"]
+                by_id[aid] = entry
+            else:
+                if c.get("known_exploited"):
+                    entry["known_exploited"] = True
+                if entry.get("source") == "curated":
+                    entry["source_also"] = "OSV.dev"
+            match = {"asset_id": str(a.id), "asset_name": a.name or "",
+                     "package": c.get("package") or "", "version": c.get("version") or ""}
+            if match not in entry["confirmed"]:
+                entry["confirmed"].append(match)
+    advisories = list(by_id.values())
+    sev_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
+    advisories.sort(key=lambda x: (
+        -(len(x["confirmed"]) > 0),
+        -(len(x["confirmed"]) + len(x["potential"]) > 0),
+        -sev_rank.get(str(x.get("severity", "")).lower(), 0),
+        x["id"],
+    ))
+    affecting = [a for a in advisories if a["confirmed"] or a["potential"]]
+    confirmed_assets = {m["asset_id"] for a in advisories for m in a["confirmed"]}
+    potential_assets = {m["asset_id"] for a in advisories for m in a["potential"]}
+    counts = {
+        "total_advisories": len(advisories),
+        "affecting_advisories": len(affecting),
+        "crit_high_affecting": sum(1 for a in affecting if a["severity"] in ("critical", "high")),
+        "kev_affecting": sum(1 for a in affecting if a.get("known_exploited")),
+        "confirmed_assets": len(confirmed_assets),
+        "potential_assets": len(potential_assets),
+        "confirmed_matches": sum(len(a["confirmed"]) for a in advisories),
+        "potential_matches": sum(len(a["potential"]) for a in advisories),
+        "osv_advisories": sum(1 for a in advisories if a.get("source") == "OSV.dev" or a.get("source_also")),
+        "curated_advisories": sum(1 for a in advisories if a.get("source") == "curated"),
+    }
+    snap = vuln_intel.snapshot()
+    return {"snapshot": snap["snapshot"], "source": "OSV.dev + curated CVE catalog",
+            "advisories": advisories, "counts": counts, "advisory_meta": snap,
+            "sync": _read_sync()}
+
+
+@app.get("/api/threats/exposure")
+def api_threat_exposure(db: Session = Depends(get_db)):
+    """Exposure of active assets to real OSV.dev + curated threat advisories."""
+    return _threat_exposure_payload(db)
 
 
 class ThreatAnalysisIn(BaseModel):
@@ -1397,41 +1464,41 @@ class ThreatAnalysisIn(BaseModel):
 def api_threat_analysis(body: ThreatAnalysisIn, db: Session = Depends(get_db),
                         authorization: str | None = Header(default=None),
                         x_role: str | None = Header(default=None)):
-    """AI-assisted analysis of one advisory, grounded in exposure evidence.
-
-    The plan is stored in the FixPilot queue (finding_id = advisory id) so it
-    follows the normal approve -> simulate -> verify workflow.
-    """
+    """AI-assisted analysis of one advisory, grounded in exposure evidence."""
     require_role("operator", role_of(authorization, x_role))
     _check_rate("threats:analysis")
     import uuid
-    from app import vuln_intel
     from app.ai import ai_service
     from app.ai.schemas import FindingContext
     from app.fixpilot_store import PlanRecord, save_plan
-    adv = vuln_intel.advisory_for((body.advisory_id or "").strip())
+    wanted = (body.advisory_id or "").strip().lower()
+    payload = _threat_exposure_payload(db)
+    adv = next((a for a in payload["advisories"] if str(a.get("id", "")).lower() == wanted), None)
     if adv is None:
         raise HTTPException(404, "unknown advisory")
-    confirmed, potential, unevaluated = _advisory_exposure(db, adv)
+    confirmed = adv.get("confirmed") or []
+    potential = adv.get("potential") or []
+    unevaluated = adv.get("unevaluated") or []
     evidence = (
         [f"confirmed: {c['package']}@{c['version']} on {c['asset_name']} ({c['asset_id']})"
          for c in confirmed[:10]]
         + [f"potential: {p['package']} on {p['asset_name']} ({p['asset_id']})"
            for p in potential[:10]]
-        + [f"advisory:{adv.source}", f"fixed:{adv.fixed}"]
+        + [f"advisory:{adv.get('source', 'unknown')}", f"fixed:{adv.get('fixed', 'unknown')}"]
     )
     if unevaluated:
         evidence.append(f"{len(unevaluated)} asset(s) have no software inventory; scope unconfirmed there")
     if not confirmed and not potential:
         evidence.append("No asset in inventory declares the affected product")
     plan = ai_service.generate_remediation(FindingContext(
-        finding_id=adv.id, rule_id=adv.id, title=adv.title,
-        severity=adv.severity, asset_id="",
+        finding_id=str(adv.get("id")), rule_id=str(adv.get("id")),
+        title=str(adv.get("title") or adv.get("id")),
+        severity=str(adv.get("severity") or "medium"), asset_id="",
         evidence=evidence,
         service_impact=(f"Confirmed on {len(confirmed)} asset(s), "
                         f"potential on {len(potential)} asset(s).")))
     rec = save_plan(PlanRecord(id=f"plan-{uuid.uuid4().hex[:8]}",
-                               finding_id=adv.id, payload=plan.model_dump()))
+                               finding_id=str(adv.get("id")), payload=plan.model_dump()))
     return {"plan_id": rec.id,
             "model_used": rec.payload.get("model_used", "unknown"),
             "plan": rec.payload}
@@ -1439,23 +1506,24 @@ def api_threat_analysis(body: ThreatAnalysisIn, db: Session = Depends(get_db),
 
 @app.get("/api/assets/{asset_id}/threats")
 def api_asset_threats(asset_id: int, db: Session = Depends(get_db)):
-    """Advisories affecting one asset, with match evidence (confirmed/potential)."""
+    """Advisories affecting one asset, including synced OSV.dev matches."""
     from app import vuln_intel
     a = db.query(Asset).filter(Asset.id == asset_id, Asset.retired == 0).first()
     if not a:
         raise HTTPException(404, "asset not found")
     pkgs = vuln_intel.normalize_software(detection._evidence(a))
+    payload = _threat_exposure_payload(db)
     matches = []
-    for adv in vuln_intel._advisories():
-        confirmed, potential = _match_packages(adv, pkgs, str(a.id), a.name or "")
+    for adv in payload["advisories"]:
+        confirmed = [x for x in adv.get("confirmed", []) if str(x.get("asset_id")) == str(a.id)]
+        potential = [x for x in adv.get("potential", []) if str(x.get("asset_id")) == str(a.id)]
         if confirmed or potential:
             matches.append({
-                "id": adv.id, "title": adv.title, "severity": adv.severity,
-                "cvss": adv.cvss, "known_exploited": adv.known_exploited,
-                "fixed": adv.fixed, "url": adv.url,
-                "recommended_action": (
-                    f"Upgrade {adv.product} to {adv.fixed} or later following the vendor "
-                    f"advisory. Compensating control until patched: {adv.limitation}"),
+                "id": adv["id"], "title": adv["title"], "severity": adv["severity"],
+                "cvss": adv.get("cvss", 0), "known_exploited": adv.get("known_exploited", False),
+                "fixed": adv.get("fixed", ""), "url": adv.get("url", ""),
+                "source": adv.get("source", ""), "limitation": adv.get("limitation", ""),
+                "recommended_action": adv.get("recommended_action", ""),
                 "confirmed": confirmed, "potential": potential,
             })
     return {"asset_id": a.id, "asset_name": a.name or "", "hostname": a.hostname or "",
@@ -1467,17 +1535,19 @@ def api_asset_threats(asset_id: int, db: Session = Depends(get_db)):
 
 
 def _sync_file() -> _Path:
-    """Writable location for the threat-sync record.
-
-    Same serverless constraint as fixpilot_store: the package-data default
-    is read-only on Vercel, so POST /api/threats/sync would 500 there.
-    """
+    """Writable per-tenant threat-sync record."""
+    from app import tenants as _tenants
+    try:
+        tenant = _tenants.get_tenant()
+    except Exception:
+        tenant = "live"
+    filename = f"threat_sync_{tenant}.json"
     override = os.getenv("CIVICSHIELD_DATA_DIR")
     if override:
-        return _Path(override) / "threat_sync.json"
+        return _Path(override) / filename
     if os.getenv("VERCEL"):
-        return _Path("/tmp/threat_sync.json")
-    return _Path(__file__).resolve().parent.parent / "data" / "threat_sync.json"
+        return _Path("/tmp") / filename
+    return _Path(__file__).resolve().parent.parent / "data" / filename
 
 
 def _read_sync() -> dict:
@@ -1496,49 +1566,68 @@ def _write_sync(record: dict) -> dict:
 
 @app.get("/api/threats/sync-status")
 def api_threat_sync_status():
-    """Feed health: last controlled sync, bundled snapshot, OSV cache size."""
+    """Feed health: last controlled sync, real OSV + KEV feed status."""
     from app import vuln_intel
     rec = _read_sync()
-    try:
-        cache_entries = len(vuln_intel._load_cache())
-    except OSError:
-        cache_entries = 0
+    snap = vuln_intel.snapshot()
     return {"last_sync": rec or None,
             "never_synced": not bool(rec),
-            "bundled_snapshot": vuln_intel.snapshot()["snapshot"],
-            "bundled_advisories": len(vuln_intel._advisories()),
-            "osv_cache_entries": cache_entries,
-            "setup_note": ("No live sync has run yet. Bundled advisories are always available; "
-                           "POST /api/threats/sync (operator) refreshes OSV.dev data for "
-                           "declared packages. Sync failures are recorded, never hidden.")}
+            "bundled_snapshot": snap["snapshot"],
+            "bundled_advisories": snap["count"],
+            "osv_advisories": snap.get("osv_advisories", 0),
+            "osv_cache_entries": snap.get("osv_cache_entries", 0),
+            "source": snap.get("source", ""),
+            "setup_note": ("Real vulnerability feeds: OSV.dev for installed OS/language packages, "
+                           "CISA KEV for known-exploited flags, plus the curated high-impact CVE catalog. "
+                           "POST /api/threats/sync refreshes them and re-runs detection.")}
 
 
 @app.post("/api/threats/sync")
 def api_threat_sync(db: Session = Depends(get_db),
                     authorization: str | None = Header(default=None),
                     x_role: str | None = Header(default=None)):
-    """Controlled feed sync: OSV.dev refresh for declared software (cached, capped).
-
-    Never touches assets; only enriches the local vulnerability cache. Failures
-    are recorded in the sync record with ok=false.
-    """
-    require_role("operator", role_of(authorization, x_role))
+    """Refresh real threat intelligence feeds and re-run detection."""
+    role = role_of(authorization, x_role)
+    require_role("operator", role)
     _check_rate("threats:sync", limit=5, window=300.0)
     import time as _time
     from app import vuln_intel
     started = _time.time()
+    assets = db.query(Asset).filter(Asset.retired == 0).all()
     seen: dict = {}
-    for a in db.query(Asset).filter(Asset.retired == 0).all():
-        for p in vuln_intel.normalize_software(detection._evidence(a)):
-            seen[(p.get("ecosystem") or "", p["name"], p["version"])] = p
-    findings, warnings = vuln_intel.osv_query(list(seen.values()))
-    record = {"started_at": started, "finished_at": _time.time(),
-              "assets_scanned": db.query(Asset).filter(Asset.retired == 0).count(),
-              "packages_queried": len(seen),
-              "osv_findings": len(findings),
-              "warnings": warnings,
-              "ok": not warnings,
-              "note": "" if not warnings else "OSV.dev unreachable or incomplete; bundled advisories still apply."}
+    for a in assets:
+        ev = detection._evidence(a)
+        os_name = str((ev.get("os") or {}).get("name") or a.os_name or "") if isinstance(ev.get("os"), dict) else str(a.os_name or "")
+        for p in vuln_intel.normalize_software(ev):
+            eco = vuln_intel.osv_ecosystem_for(p, os_name)
+            if not eco:
+                continue
+            seen[(eco, p["name"], p["version"])] = {**p, "osv_ecosystem": eco, "os_name": os_name}
+    kev_ids, kev_info, kev_warn = vuln_intel.fetch_kev_ids()
+    warnings: list = []
+    findings, warns = vuln_intel.osv_query(list(seen.values()), os_name="",
+                                           known_exploited_ids=kev_ids)
+    warnings.extend(warns)
+    if kev_warn:
+        warnings.append(kev_warn)
+    record = {
+        "started_at": started, "finished_at": _time.time(),
+        "assets_scanned": len(assets),
+        "packages_queried": len(seen),
+        "osv_findings": len(findings),
+        "osv_advisories": len({f.rule_id for f in findings}),
+        "kev_catalog": kev_info.get("catalog", ""),
+        "kev_count": kev_info.get("count", 0),
+        "warnings": warnings,
+        "ok": not warns,
+        "note": "" if not warnings else "Some feeds were incomplete; cached and curated advisories still apply.",
+    }
+    try:
+        det = detection.run_detection(db, scope="all", actor=role)
+        record["detection_run_id"] = det.get("run_id")
+        record["vulnerability_findings"] = det.get("vulnerabilities", 0)
+    except Exception as exc:  # noqa: BLE001
+        record["detection_error"] = type(exc).__name__
     return _write_sync(record)
 
 

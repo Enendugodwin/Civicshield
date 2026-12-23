@@ -105,7 +105,7 @@ class LinuxPlatform(BasePlatform):
                     ["dpkg-query", "-W", "-f=${Package}\t${Version}\n"],
                     capture_output=True, text=True, timeout=5, check=False,
                 )
-                for line in p.stdout.splitlines()[:500]:
+                for line in p.stdout.splitlines()[:2000]:
                     if "\t" in line:
                         name, ver = line.split("\t", 1)
                         out.append({"name": name.strip(), "version": ver.strip(), "ecosystem": "deb"})
@@ -114,7 +114,7 @@ class LinuxPlatform(BasePlatform):
                     ["rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\n"],
                     capture_output=True, text=True, timeout=5, check=False,
                 )
-                for line in p.stdout.splitlines()[:500]:
+                for line in p.stdout.splitlines()[:2000]:
                     if "\t" in line:
                         name, ver = line.split("\t", 1)
                         out.append({"name": name.strip(), "version": ver.strip(), "ecosystem": "rpm"})

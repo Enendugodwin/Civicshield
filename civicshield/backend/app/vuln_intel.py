@@ -18,7 +18,9 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import concurrent.futures
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -51,7 +53,10 @@ def default_cache_path() -> Path:
 
 CACHE_PATH = default_cache_path()
 CACHE_TTL_SECONDS = 7 * 24 * 3600
+OSV_CACHE_SCHEMA = 5
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
+OSV_VULN_URL = "https://api.osv.dev/v1/vulns/"
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 
 _OSV_ECOSYSTEMS = {
     "maven": "Maven",
@@ -66,6 +71,45 @@ _OSV_ECOSYSTEMS = {
     "rubygems": "RubyGems",
     "packagist": "Packagist",
 }
+
+
+def osv_ecosystem_for(pkg: Dict[str, Any], os_name: str = "") -> Optional[str]:
+    """Map an installed package to the OSV.dev ecosystem name."""
+    eco = str((pkg or {}).get("ecosystem") or "").strip().lower()
+    if eco in _OSV_ECOSYSTEMS:
+        return _OSV_ECOSYSTEMS[eco]
+    text = f"{os_name or ''} {pkg.get('os_name') or ''}".lower()
+    if eco in ("deb", "dpkg", "ubuntu", "debian"):
+        m = re.search(r"ubuntu\s+(\d{2}\.\d{2})", text)
+        if m:
+            ver = m.group(1)
+            return f"Ubuntu:{ver}:LTS" if ver.endswith(".04") else f"Ubuntu:{ver}"
+        m = re.search(r"debian(?:\s+gnu/linux)?\s+(\d+)", text)
+        if m:
+            return f"Debian:{m.group(1)}"
+        return None
+    if eco in ("rpm", "redhat", "rhel", "rocky", "almalinux", "centos"):
+        m = re.search(r"(?:red hat|rhel|rocky|alma|centos)[^0-9]*(\d+)", text)
+        if m:
+            return f"Red Hat:enterprise_linux:{m.group(1)}"
+        return None
+    if eco in ("apk", "alpine"):
+        m = re.search(r"alpine(?:\s+linux)?\s*v?(\d+\.\d+)", text)
+        if m:
+            return f"Alpine:v{m.group(1)}"
+    return None
+
+
+def fetch_kev_ids(timeout: float = 8.0) -> Tuple[set, Dict[str, Any], str]:
+    """Fetch the CISA Known Exploited Vulnerabilities catalog (best effort)."""
+    req = urllib.request.Request(KEV_URL, headers={"User-Agent": "CivicShield/1.1"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        ids = {str(v.get("cveID") or "").strip() for v in (data.get("vulnerabilities") or []) if v.get("cveID")}
+        return ids, {"catalog": data.get("catalogVersion", ""), "count": len(ids)}, ""
+    except Exception as exc:  # noqa: BLE001
+        return set(), {}, f"CISA KEV unavailable: {type(exc).__name__}"
 
 
 @dataclass(frozen=True)
@@ -142,13 +186,30 @@ _ADVISORIES: Optional[List[Advisory]] = None
 _OSV_CACHE: Optional[Dict[str, Any]] = None
 
 
+def osv_cache_stats() -> Dict[str, int]:
+    cache = _load_cache()
+    keys = [k for k in cache if not str(k).startswith("__")]
+    ids = set()
+    for k in keys:
+        entry = cache.get(k) or {}
+        if int(entry.get("schema", 0) or 0) >= OSV_CACHE_SCHEMA:
+            for v in entry.get("vulns") or []:
+                if isinstance(v, dict) and v.get("id"):
+                    ids.add(str(v["id"]))
+    return {"osv_cache_entries": len(keys), "osv_advisories": len(ids)}
+
+
 def snapshot() -> Dict[str, Any]:
     raw = _load_raw()
+    stats = osv_cache_stats()
     return {
         "snapshot": raw.get("snapshot", "unknown"),
-        "source": raw.get("source", ""),
+        "source": "OSV.dev + curated CVE catalog (NVD / CISA KEV)",
         "count": len(_advisories()),
-        "online_enrichment": "OSV.dev (optional)",
+        "curated_count": len(_advisories()),
+        "osv_advisories": stats["osv_advisories"],
+        "osv_cache_entries": stats["osv_cache_entries"],
+        "online_enrichment": "OSV.dev + CISA KEV",
     }
 
 
@@ -368,7 +429,8 @@ def _osv_severity(vuln: Dict[str, Any]) -> str:
         if isinstance(value, str) and value:
             v = value.lower()
             return {"moderate": "medium", "important": "high", "low": "low",
-                    "medium": "medium", "high": "high", "critical": "critical"}.get(v, "medium")
+                    "medium": "medium", "high": "high", "critical": "critical",
+                    "negligible": "low"}.get(v, "medium")
     return "medium"
 
 
@@ -384,15 +446,181 @@ def _osv_fixed(vuln: Dict[str, Any], package: str) -> str:
     return "vendor-fixed release"
 
 
-def osv_query(software: Iterable[Dict[str, str]], timeout: float = 3.0) -> Tuple[List[baseline_guard.Finding], List[str]]:
-    """Live OSV.dev lookup for language packages. Returns findings + warnings."""
-    warnings: List[str] = []
-    cache = _load_cache()
-    now = time.time()
-    queries: List[Dict[str, Any]] = []
-    meta: List[Tuple[str, str, str]] = []
+def _http_json(url: str, body: Optional[dict], timeout: float) -> Any:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(
+        url, data=data, method="POST" if body is not None else "GET",
+        headers={"Content-Type": "application/json", "User-Agent": "CivicShield/1.1"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _fetch_osv_detail(vuln_id: str, timeout: float = 5.0) -> Optional[Dict[str, Any]]:
+    try:
+        return _http_json(OSV_VULN_URL + urllib.parse.quote(vuln_id, safe=""), None, timeout)
+    except Exception:
+        return None
+
+
+def _cvss_vector_severity(vector: str) -> str:
+    """Approximate CVSS v3 base severity from a vector string."""
+    v = str(vector or "")
+    if not v.startswith("CVSS:3"):
+        return ""
+    parts = {}
+    for seg in v.split("/"):
+        if ":" in seg:
+            k, val = seg.split(":", 1)
+            parts[k] = val
+    try:
+        av = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}[parts.get("AV", "N")]
+        ac = {"L": 0.77, "H": 0.44}[parts.get("AC", "L")]
+        scope = parts.get("S", "U")
+        pr = ({"N": 0.85, "L": 0.62 if scope == "U" else 0.68, "H": 0.27 if scope == "U" else 0.5}
+              .get(parts.get("PR", "N"), 0.85))
+        ui = {"N": 0.85, "R": 0.62}[parts.get("UI", "N")]
+        cia = {"H": 0.56, "L": 0.22, "N": 0.0}
+        c = cia[parts.get("C", "N")]
+        i = cia[parts.get("I", "N")]
+        a = cia[parts.get("A", "N")]
+        exploitability = 8.22 * av * ac * pr * ui
+        iss = 1 - (1 - c) * (1 - i) * (1 - a)
+        if scope == "U":
+            impact = 6.42 * iss
+        else:
+            impact = 7.52 * (iss - 0.029) - 3.25 * ((iss - 0.02) ** 15)
+        if impact <= 0:
+            score = 0.0
+        else:
+            score = min(10.0, impact + exploitability)
+        if score >= 9.0:
+            return "critical"
+        if score >= 7.0:
+            return "high"
+        if score >= 4.0:
+            return "medium"
+        return "low"
+    except Exception:
+        return ""
+
+
+def _osv_compact(vuln: Dict[str, Any], name: str, version: str, eco: str,
+                 kev_ids: Optional[set] = None) -> Dict[str, Any]:
+    """Normalise one OSV vulnerability into a compact real-data advisory."""
+    vuln_id = str(vuln.get("id") or "")
+    cves = []
+    for a in (vuln.get("aliases") or []):
+        a = str(a)
+        if a.startswith("CVE-") and a not in cves:
+            cves.append(a)
+    if vuln_id.startswith("CVE-") and vuln_id not in cves:
+        cves.append(vuln_id)
+    m_pref = re.match(r"^(?:UBUNTU|DEBIAN|SUSE|RH|REDHAT)-((?:CVE-\d{4}-\d+))$", vuln_id)
+    if m_pref and m_pref.group(1) not in cves:
+        cves.append(m_pref.group(1))
+    sev_candidates = []
+    fixed = ""
+    matched_affs = []
+    for aff in vuln.get("affected") or []:
+        pkg = aff.get("package") or {}
+        if str(pkg.get("name", "")).lower() != str(name or "").lower():
+            continue
+        aff_eco = str(pkg.get("ecosystem") or "")
+        if eco and aff_eco and eco.lower() not in aff_eco.lower() and aff_eco.lower() not in eco.lower():
+            continue
+        matched_affs.append(aff)
+    exact = [a for a in matched_affs
+             if str((a.get("package") or {}).get("ecosystem", "")).lower() == (eco or "").lower()]
+    use = exact or matched_affs
+    for aff in use:
+        for rng in aff.get("ranges") or []:
+            for ev in rng.get("events") or []:
+                if ev.get("fixed"):
+                    fixed = str(ev["fixed"])
+                    break
+            if fixed:
+                break
+        db = aff.get("database_specific") or {}
+        cmap = db.get("cves_map") or {}
+        for c in cmap.get("cves") or []:
+            cid = c.get("id")
+            if cid and str(cid).startswith("CVE-") and str(cid) not in cves:
+                cves.append(str(cid))
+            for s in c.get("severity") or []:
+                if str(s.get("type", "")).lower() == "ubuntu" and s.get("score"):
+                    sev_candidates.append(str(s["score"]).lower())
+        eco_spec = aff.get("ecosystem_specific") or {}
+        if eco_spec.get("severity"):
+            sev_candidates.append(str(eco_spec["severity"]).lower())
+        db_spec = aff.get("database_specific") or {}
+        if db_spec.get("severity"):
+            sev_candidates.append(str(db_spec["severity"]).lower())
+        if fixed:
+            break
+    for sev_entry in vuln.get("severity") or []:
+        if not isinstance(sev_entry, dict):
+            continue
+        stype = str(sev_entry.get("type") or "").lower()
+        score = str(sev_entry.get("score") or "")
+        if stype == "ubuntu" and score:
+            sev_candidates.append(score.lower())
+        elif stype.startswith("cvss"):
+            mapped = _cvss_vector_severity(score)
+            if mapped:
+                sev_candidates.append(mapped)
+    db = vuln.get("database_specific") or {}
+    eco_spec = vuln.get("ecosystem_specific") or {}
+    for value in (db.get("severity"), eco_spec.get("severity")):
+        if value:
+            sev_candidates.append(str(value).lower())
+    sev_map = {"critical": "critical", "high": "high", "important": "high",
+               "moderate": "medium", "medium": "medium", "low": "low",
+               "negligible": "low", "unknown": "medium"}
+    severity = next((sev_map[x] for x in sev_candidates if x in sev_map), "medium")
+    if not fixed:
+        fixed = _osv_fixed(vuln, name)
+    advisory_id = cves[0] if cves else (vuln_id or "OSV-UNKNOWN")
+    aliases = list(dict.fromkeys([*cves, vuln_id]))
+    title = str(vuln.get("summary") or vuln.get("details") or advisory_id).strip()
+    if not title:
+        title = advisory_id
+    known = bool(kev_ids and any(c in kev_ids for c in cves)) if kev_ids else False
+    if not known:
+        for curated in _advisories():
+            if advisory_id == curated.id or any(c == curated.id for c in cves):
+                known = curated.known_exploited
+                break
+    url = (f"https://nvd.nist.gov/vuln/detail/{advisory_id}" if advisory_id.startswith("CVE-")
+           else f"https://osv.dev/vulnerability/{vuln_id}")
+    return {
+        "id": advisory_id,
+        "osv_id": vuln_id,
+        "aliases": aliases,
+        "title": title[:300],
+        "product": name,
+        "package": name,
+        "version": version,
+        "ecosystem": eco,
+        "severity": severity,
+        "cvss": 0.0,
+        "fixed": fixed,
+        "affected": (f"< {fixed}" if fixed and fixed != "vendor-fixed release" else "installed version affected"),
+        "known_exploited": known,
+        "exploit_available": known,
+        "confidence": "high",
+        "published": str(vuln.get("published") or ""),
+        "source": "OSV.dev",
+        "url": url,
+        "limitation": "Live OSV.dev match for the installed package version; confirm the vendor advisory and applicable backports.",
+    }
+
+
+def _osv_queries_for(software: Iterable[Dict[str, str]], os_name: str = ""):
+    out = []
+    seen = set()
     for pkg in software:
-        eco = _OSV_ECOSYSTEMS.get((pkg.get("ecosystem") or "").lower())
+        eco = pkg.get("osv_ecosystem") or osv_ecosystem_for(pkg, pkg.get("os_name") or os_name)
         if not eco:
             continue
         name = pkg.get("package") or pkg.get("name")
@@ -400,62 +628,156 @@ def osv_query(software: Iterable[Dict[str, str]], timeout: float = 3.0) -> Tuple
         if not name or not version:
             continue
         key = f"{eco}:{name}@{version}"
-        cached = cache.get(key)
-        if cached and now - float(cached.get("ts", 0)) < CACHE_TTL_SECONDS:
+        if key in seen:
             continue
-        queries.append({"package": {"name": name, "ecosystem": eco}, "version": version})
-        meta.append((key, name, version))
+        seen.add(key)
+        out.append((key, name, version, eco, {"package": {"name": name, "ecosystem": eco}, "version": version}))
+    return out
+
+
+def osv_query(software: Iterable[Dict[str, str]], timeout: float = 5.0,
+              os_name: str = "", known_exploited_ids: Optional[set] = None
+              ) -> Tuple[List[baseline_guard.Finding], List[str]]:
+    """Live OSV.dev lookup for OS and language packages (batched + detail-enriched)."""
+    warnings: List[str] = []
+    cache = _load_cache()
+    now = time.time()
+    products = _osv_queries_for(software, os_name=os_name)
+    queries, meta = [], []
+    for key, name, version, eco, query in products:
+        cached = cache.get(key)
+        if cached and int(cached.get("schema", 0) or 0) >= OSV_CACHE_SCHEMA and now - float(cached.get("ts", 0) or 0) < CACHE_TTL_SECONDS:
+            continue
+        queries.append(query)
+        meta.append((key, name, version, eco))
     if not queries:
         return [], warnings
-    payload = json.dumps({"queries": queries[:50]}).encode("utf-8")
-    req = urllib.request.Request(
-        OSV_BATCH_URL, data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": "CivicShield/1.1"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-        warnings.append(f"OSV.dev enrichment unavailable: {type(exc).__name__}")
-        return [], warnings
 
-    results = body.get("results") or []
+    detail_cache: Dict[str, Dict[str, Any]] = {}
+    fetched_details = 0
     findings: List[baseline_guard.Finding] = []
-    seen = set()
-    for (key, name, version), result in zip(meta, results):
-        cache[key] = {"ts": now, "vulns": result.get("vulns") or []}
-        for vuln in result.get("vulns") or []:
-            aliases = [str(a) for a in (vuln.get("aliases") or [])]
-            cve = next((a for a in aliases if a.startswith("CVE-")), "")
-            vuln_id = cve or str(vuln.get("id") or "")
-            if not vuln_id or vuln_id in seen:
-                continue
-            seen.add(vuln_id)
-            severity = _osv_severity(vuln)
-            fixed = _osv_fixed(vuln, name)
-            title = str(vuln.get("summary") or vuln.get("details") or vuln_id).strip()
-            adv = Advisory(
-                id=vuln_id, title=title[:240], product=name,
-                aliases=tuple(aliases), ecosystem="osv", affected="declared version",
-                fixed=fixed, severity=severity, cvss=0.0, known_exploited=False,
-                exploit_available=False, confidence="high", published="",
-                source="OSV.dev", url=f"https://osv.dev/vulnerability/{vuln.get('id', vuln_id)}",
-                limitation="Live OSV.dev match for the declared package version; verify vendor backports.",
-            )
-            findings.append(VulnMatch(adv, name, version, "high", "OSV.dev", adv.url,
-                                      adv.limitation).as_finding(""))
+    for off in range(0, len(queries), 50):
+        chunk = queries[off:off + 50]
+        chunk_meta = meta[off:off + 50]
+        try:
+            body = _http_json(OSV_BATCH_URL, {"queries": chunk}, timeout)
+        except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+            warnings.append(f"OSV.dev enrichment unavailable: {type(exc).__name__}")
+            return findings, warnings
+        results = body.get("results") or []
+        ids_by_query: List[List[str]] = []
+        missing_ids = []
+        for result in results:
+            ids = [str(v.get("id")) for v in (result.get("vulns") or []) if v.get("id")]
+            ids_by_query.append(ids)
+            for vid in ids:
+                if vid not in detail_cache and fetched_details + len(missing_ids) < 1500:
+                    missing_ids.append(vid)
+        missing_ids = list(dict.fromkeys(missing_ids))
+        if missing_ids:
+            fetched_details += len(missing_ids)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=32) as pool:
+                details = list(pool.map(lambda vid: _fetch_osv_detail(vid, timeout), missing_ids))
+            for vid, detail in zip(missing_ids, details):
+                detail_cache[vid] = detail or {"id": vid, "summary": vid}
+        for idx, (key, name, version, eco) in enumerate(chunk_meta):
+            ids = ids_by_query[idx] if idx < len(ids_by_query) else []
+            compacts = []
+            for vid in ids:
+                detail = detail_cache.get(vid)
+                if not detail:
+                    detail = {"id": vid, "summary": vid}
+                compacts.append(_osv_compact(detail, name, version, eco, known_exploited_ids))
+            cache[key] = {"ts": now, "schema": OSV_CACHE_SCHEMA, "ecosystem": eco, "package": name,
+                          "version": version, "vulns": compacts}
+            for c in compacts:
+                adv = _advisory_from_compact(c)
+                findings.append(VulnMatch(adv, name, version, "high", "OSV.dev", adv.url,
+                                          adv.limitation).as_finding(""))
+    # Drop legacy cache entries from old querybatch-only schema.
+    for key in list(cache.keys()):
+        if str(key).startswith("__"):
+            continue
+        if int((cache.get(key) or {}).get("schema", 0) or 0) < OSV_CACHE_SCHEMA:
+            cache.pop(key, None)
     _save_cache(cache)
     return findings, warnings
 
 
+def cached_osv_advisories(software: Iterable[Dict[str, str]], os_name: str = "") -> List[Dict[str, Any]]:
+    cache = _load_cache()
+    out: List[Dict[str, Any]] = []
+    for key, name, version, eco, _query in _osv_queries_for(software, os_name=os_name):
+        entry = cache.get(key)
+        if not entry or int(entry.get("schema", 0) or 0) < OSV_CACHE_SCHEMA:
+            continue
+        for c in entry.get("vulns") or []:
+            if isinstance(c, dict) and c.get("id"):
+                out.append({**c, "package": name, "version": version, "ecosystem": eco})
+    return out
+
+
+def osv_cache_covers(evidence: Dict[str, Any]) -> bool:
+    """True when this asset has at least one package covered by the OSV cache."""
+    if not isinstance(evidence, dict):
+        return False
+    os_name = str((evidence.get("os") or {}).get("name") or "") if isinstance(evidence.get("os"), dict) else ""
+    cache = _load_cache()
+    for key, _name, _version, _eco, _query in _osv_queries_for(normalize_software(evidence), os_name=os_name):
+        entry = cache.get(key)
+        if entry and int(entry.get("schema", 0) or 0) >= OSV_CACHE_SCHEMA:
+            return True
+    return False
+
+
+def _advisory_from_compact(c: Dict[str, Any]) -> Advisory:
+    return Advisory(
+        id=str(c.get("id")), title=str(c.get("title") or c.get("id")),
+        product=str(c.get("product") or c.get("package") or ""),
+        aliases=tuple(str(a) for a in (c.get("aliases") or [])),
+        ecosystem="osv", affected=str(c.get("affected") or ""),
+        fixed=str(c.get("fixed") or "vendor-fixed release"),
+        severity=str(c.get("severity") or "medium").lower(),
+        cvss=float(c.get("cvss") or 0), known_exploited=bool(c.get("known_exploited")),
+        exploit_available=bool(c.get("exploit_available")),
+        confidence=str(c.get("confidence") or "high"), published=str(c.get("published") or ""),
+        source=str(c.get("source") or "OSV.dev"), url=str(c.get("url") or ""),
+        limitation=str(c.get("limitation") or "OSV.dev version match; verify vendor advisory."),
+    )
+
+
+def cached_osv_findings(asset_id: str, evidence: Dict[str, Any]) -> List[baseline_guard.Finding]:
+    os_name = ""
+    if isinstance(evidence, dict) and isinstance(evidence.get("os"), dict):
+        os_name = str(evidence["os"].get("name") or "")
+    software = normalize_software(evidence)
+    findings = []
+    seen = set()
+    for c in cached_osv_advisories(software, os_name=os_name):
+        rid = str(c.get("id"))
+        if rid in seen:
+            continue
+        seen.add(rid)
+        adv = _advisory_from_compact(c)
+        findings.append(VulnMatch(adv, str(c.get("package") or ""), str(c.get("version") or ""),
+                                  "high", "OSV.dev", adv.url, adv.limitation).as_finding(str(asset_id)))
+    return findings
+
+
 def scan(asset_id: str, evidence: Dict[str, Any], online: bool = False) -> Tuple[List[baseline_guard.Finding], List[str]]:
-    """Offline-first scan with optional OSV enrichment, de-duplicated by CVE."""
-    findings = match_evidence(asset_id, evidence)
+    """Offline-first scan with cached + optional live OSV.dev enrichment."""
+    findings = [] if osv_cache_covers(evidence) else match_evidence(asset_id, evidence)
+    known = {f.rule_id for f in findings}
+    for f in cached_osv_findings(asset_id, evidence):
+        if f.rule_id not in known:
+            findings.append(f)
+            known.add(f.rule_id)
     warnings: List[str] = []
     if online:
-        live, warnings = osv_query(normalize_software(evidence))
-        known = {f.rule_id for f in findings}
+        os_name = ""
+        if isinstance(evidence, dict) and isinstance(evidence.get("os"), dict):
+            os_name = str(evidence["os"].get("name") or "")
+        live, warnings = osv_query(normalize_software(evidence), os_name=os_name)
         for f in live:
             f.asset_id = str(asset_id)
             if f.rule_id not in known:

@@ -196,10 +196,10 @@ def build_review(db: Session, focus: str = "all", audience: str = "technical") -
         f"- Detection run: {('#' + str(latest.id) + ' · ' + time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(latest.started_at))) if latest else 'none recorded'}.",
         f"- Controls: {outcomes['PASS']} pass, {outcomes['FAIL']} fail, {outcomes['UNKNOWN']} unknown.",
         "- Vulnerability matches are version-based evidence, not proof of exploitability; verify vendor backports.",
-        "- The bundled advisory set is a demo snapshot. This review does not claim that the estate is attack-proof.",
+        "- Vulnerability exposure combines the curated CVE catalog with live OSV.dev matches for installed packages. This review does not claim that the estate is attack-proof.",
         "- No production changes were made by this review.",
     ]
     return {**summary, "top_findings": top, "recommendations": recommendations,
             "readiness": readiness, "limitations": (
-                "Synthetic demo data; version matches require validation; missing evidence is UNKNOWN."),
+                "Version matches require validation against vendor advisories; missing evidence is reported as UNKNOWN."),
             "markdown": "\n".join(lines)}

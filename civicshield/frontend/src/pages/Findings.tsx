@@ -46,7 +46,8 @@ export default function Findings() {
     const a = assets.find((x) => String(x.id) === String(id));
     return a ? a.name || a.hostname : `Asset ${id}`;
   };
-  const sourceOf = (x: any) => x.source ?? (String(x.rule_id).startsWith('CVE-') ? 'vulnerability' : String(x.rule_id).startsWith('AR-') ? 'architecture' : 'configuration');
+  const sourceOf = (x: any) => x.source ?? (/^(CVE-|UBUNTU-CVE-|DEBIAN-CVE-|USN-|GHSA-|DSA-)/.test(String(x.rule_id)) ? 'vulnerability' : String(x.rule_id).startsWith('AR-') ? 'architecture' : 'configuration');
+  const adviseryHref = (rid: string) => /^CVE-/.test(rid) ? `https://nvd.nist.gov/vuln/detail/${rid}` : `https://osv.dev/list?q=${encodeURIComponent(rid)}`;
   const filtered = useMemo(() => items.filter((x) =>
     (!sev || (x.priority ?? x.severity ?? '').toLowerCase() === sev) &&
     (!status || (x.status ?? '').toLowerCase() === status) &&
@@ -79,7 +80,7 @@ export default function Findings() {
   const actionsFor = (f: any) => (
     <>
       {sourceOf(f) === 'vulnerability' && (
-        <a className="btn-sec shrink-0" href={`https://nvd.nist.gov/vuln/detail/${f.rule_id}`} target="_blank" rel="noreferrer">NVD advisory</a>
+        <a className="btn-sec shrink-0" href={adviseryHref(String(f.rule_id))} target="_blank" rel="noreferrer">{String(f.rule_id).startsWith('CVE-') ? 'NVD advisory' : 'OSV advisory'}</a>
       )}
       <Link className="btn-sec shrink-0" title="Ask the assistant about this finding"
         to={`/assistant?q=${encodeURIComponent(`Tell me about finding #${f.id}`)}`}>

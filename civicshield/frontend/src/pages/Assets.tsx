@@ -141,9 +141,9 @@ export default function Assets() {
             </div>
           </div>
           <div className="rounded-md border border-line/70 bg-raised/40 px-2.5 py-2">
-            <div className="kpi-label">Advisory snapshot</div>
-            <div className="mt-0.5 font-display text-lg font-semibold tnum text-slate-100">{posture?.advisories?.count ?? '—'}</div>
-            <div className="text-[10px] text-slate-500">known CVEs · {posture?.advisories?.snapshot ?? 'loading'}</div>
+            <div className="kpi-label">Vulnerability feed</div>
+            <div className="mt-0.5 font-display text-lg font-semibold tnum text-slate-100">{posture?.advisories?.osv_advisories ?? posture?.advisories?.count ?? '—'}</div>
+            <div className="text-[10px] text-slate-500">OSV.dev cached · catalog {posture?.advisories?.snapshot ?? 'loading'}</div>
           </div>
           <div className="rounded-md border border-line/70 bg-raised/40 px-2.5 py-2">
             <div className="kpi-label">Last detection</div>

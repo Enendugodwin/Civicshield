@@ -1,6 +1,6 @@
 {
   "snapshot": "2026.10.27",
-  "source": "CivicShield curated demo snapshot of high-impact CVEs (NVD / CISA KEV). Not a complete vulnerability database.",
+  "source": "CivicShield curated catalog of high-impact CVEs (NVD / CISA KEV). Not a complete vulnerability database.",
   "advisories": [
     {
       "id": "CVE-2021-44228",

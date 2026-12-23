@@ -17,13 +17,13 @@ const AREA_LABEL: Record<string, string> = {
 // token (SPF/EXP/SEG/MON/BKP/CYC), BG-XXX-* -> the XXX token.
 const areaOf = (ruleId: string) => {
   const id = String(ruleId);
-  if (id.startsWith('CVE-')) return 'VULN';
+  if (/^(CVE-|UBUNTU-CVE-|DEBIAN-CVE-|USN-|GHSA-|DSA-)/.test(id)) return 'VULN';
   if (id.startsWith('DR-')) return 'CUSTOM';
   return id.split('-')[1] ?? 'OTHER';
 };
 const scopeOf = (r: any) => r?.scope ?? 'all';
 const sourceOf = (r: any) =>
-  r.source ?? (String(r.rule_id).startsWith('CVE-') ? 'vulnerability' : 'configuration');
+  r.source ?? (/^(CVE-|UBUNTU-CVE-|DEBIAN-CVE-|USN-|GHSA-|DSA-)/.test(String(r.rule_id)) ? 'vulnerability' : 'configuration');
 
 function when(ts?: number) {
   if (!ts) return '—';
@@ -49,6 +49,7 @@ export default function Assessments() {
   const [online, setOnline] = useState(false);
   const [summary, setSummary] = useState<any>(null);
   const [prevLabel, setPrevLabel] = useState<string | null>(null);
+  const [visibleRows, setVisibleRows] = useState(100);
 
   // Prefer the latest full-estate run: a per-asset run is a drill-down,
   // not the posture summary the KPIs describe.
@@ -104,8 +105,9 @@ export default function Assessments() {
   }, [selected, runs]);
 
   useEffect(() => {
-    setOutcome('ALL'); setSeverity('ALL'); setArea('ALL'); setSource('ALL'); setQ('');
+    setOutcome('ALL'); setSeverity('ALL'); setArea('ALL'); setSource('ALL'); setQ(''); setVisibleRows(100);
   }, [selected]);
+  useEffect(() => { setVisibleRows(100); }, [outcome, severity, area, source, q]);
 
   const run = async () => {
     setErr(''); setRunning(true); setSummary(null);
@@ -223,7 +225,7 @@ export default function Assessments() {
               <ShieldAlert size={14} className="text-accent-soft" aria-hidden="true" />
               <h2 className="text-[13px]">Detection coverage</h2>
               <span className="ml-auto font-mono text-[10px] text-slate-500">
-                advisory snapshot {posture?.advisories?.snapshot ?? '…'}
+                OSV cached {posture?.advisories?.osv_advisories ?? 0} · catalog {posture?.advisories?.snapshot ?? '—'}
               </span>
             </div>
             <div className="grid gap-2 sm:grid-cols-3">
@@ -241,7 +243,7 @@ export default function Assessments() {
                 <div className="mt-0.5 font-display text-lg font-semibold tnum text-slate-100">
                   {posture?.advisories?.count ?? '—'}
                 </div>
-                <div className="text-[10px] text-slate-500">bundled CVEs · OSV optional</div>
+                <div className="text-[10px] text-slate-500">OSV.dev cache + curated CVEs</div>
               </div>
               <div className="rounded-md border border-line/70 bg-raised/40 px-2.5 py-2">
                 <div className="kpi-label">Last detection</div>
@@ -256,10 +258,10 @@ export default function Assessments() {
             <div className="mt-2 flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
                 <input type="checkbox" checked={online} onChange={(e) => setOnline(e.target.checked)} />
-                Enrich with OSV.dev (online, optional)
+                Refresh OSV.dev online (Linux + language packages)
               </label>
               <span className="text-[10px] text-slate-500">
-                Offline matching always runs. Online lookup only covers declared language packages.
+                Cached OSV.dev matches and curated CVEs are used offline; online refresh queries OSV.dev for installed OS and language packages.
               </span>
             </div>
             {summary && (
@@ -403,12 +405,12 @@ export default function Assessments() {
                         <tr><th>Control</th><th>Source</th><th>Area</th><th>Asset</th><th>Outcome</th><th>Severity</th><th>Evidence</th></tr>
                       </thead>
                       <tbody>
-                        {filtered.map((r, i) => (
+                        {filtered.slice(0, visibleRows).map((r, i) => (
                           <tr key={`${r.rule_id}-${r.asset_id}-${i}`}>
                             <td className="font-mono text-[11px] text-slate-200">
                               {sourceOf(r) === 'vulnerability' ? (
                                 <a className="text-accent-soft hover:underline" target="_blank" rel="noreferrer"
-                                  href={`https://nvd.nist.gov/vuln/detail/${r.rule_id}`}>{r.rule_id}</a>
+                                  href={String(r.rule_id).startsWith('CVE-') ? `https://nvd.nist.gov/vuln/detail/${r.rule_id}` : `https://osv.dev/list?q=${encodeURIComponent(r.rule_id)}`}>{r.rule_id}</a>
                               ) : r.rule_id}
                             </td>
                             <td><Badge text={sourceOf(r) === 'vulnerability' ? 'CVE' : 'Config'} /></td>
@@ -428,9 +430,15 @@ export default function Assessments() {
                     )}
                   </div>
                 )}
+                {filtered.length > visibleRows && (
+                  <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
+                    <span className="font-mono text-[11px] text-slate-500">Showing {visibleRows} of {filtered.length}</span>
+                    <button className="btn-sec" onClick={() => setVisibleRows((n) => n + 200)}>Show 200 more</button>
+                  </div>
+                )}
                 <p className="mt-2 text-[10.5px] text-slate-500">
                   Outcomes are evidence-backed: PASS/FAIL require recorded evidence, UNKNOWN marks missing evidence rather than assumed security.
-                  CVE results are version matches from a bundled advisory snapshot — evidence to verify, not proof of exploitability.
+                  CVE results are version matches from OSV.dev and the curated CVE catalog — evidence to verify, not proof of exploitability.
                 </p>
               </div>
             </div>
