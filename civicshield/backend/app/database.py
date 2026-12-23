@@ -1,38 +1,49 @@
-"""SQLite engine + session factory. Minimal; single shared file DB."""
+"""Database engine + session factory (PostgreSQL via psycopg by default).
 
-from sqlalchemy import create_engine
+SQLite is supported only when DATABASE_URL is explicitly set to a sqlite URL
+(used by the unit tests); production and Docker deployments use PostgreSQL.
+"""
+
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import declarative_base, sessionmaker
 import os
-from pathlib import Path
+
+DEFAULT_POSTGRES_URL = "postgresql+psycopg://civicshield:civicshield@localhost:5432/civicshield"
 
 
 def _default_url() -> str:
     if os.getenv("DATABASE_URL"):
         return os.environ["DATABASE_URL"]
-    data_dir = os.getenv("CIVICSHIELD_DATA_DIR")
-    if data_dir:
-        # Keep the database beside the other runtime data (Docker volume,
-        # custom layouts). Absolute paths need four slashes on POSIX and
-        # three on Windows; Path.as_posix() handles both.
-        path = Path(data_dir).expanduser().resolve()
-        path.mkdir(parents=True, exist_ok=True)
-        return "sqlite:///" + (path / "civicshield.db").as_posix()
-    if os.getenv("VERCEL"):
-        # Serverless functions have a read-only filesystem except /tmp,
-        # which survives only while the instance is warm. Data resets on
-        # cold starts/redeploys; point DATABASE_URL at Postgres for durable
-        # storage (see DEPLOY_VERCEL.md).
-        return "sqlite:////tmp/civicshield.db"
-    return "sqlite:///./civicshield.db"
+    return DEFAULT_POSTGRES_URL
 
 
 DATABASE_URL = _default_url()
 
 # check_same_thread is a SQLite/pysqlite-only driver arg; Postgres drivers
-# reject it, so only pass it for SQLite URLs.
+# reject it, so only pass it for explicitly configured SQLite test URLs.
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+_engine_kwargs = {"connect_args": connect_args, "pool_pre_ping": True}
+if DATABASE_URL.startswith("sqlite"):
+    # SQLite-only pool args: default pool works across threads with
+    # check_same_thread=False; keep behaviour unchanged for tests.
+    _engine_kwargs = {"connect_args": connect_args}
 
-engine = create_engine(DATABASE_URL, connect_args=connect_args)
+engine = create_engine(DATABASE_URL, **_engine_kwargs)
+
+
+# Multi-tenant routing: select the PostgreSQL schema per checkout from the
+# request-scoped tenant. `live` uses public; `demo` uses tenant_demo.
+if not DATABASE_URL.startswith("sqlite"):
+    @event.listens_for(engine, "checkout")
+    def _apply_tenant_search_path(dbapi_connection, connection_record, connection_proxy):
+        try:
+            from app.tenants import tenant_schema
+            schema = tenant_schema().replace('"', "")
+            cursor = dbapi_connection.cursor()
+            cursor.execute(f'SET search_path TO "{schema}"')
+            cursor.close()
+        except Exception:
+            pass
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 Base = declarative_base()
 

@@ -38,7 +38,14 @@ _USER_RE = re.compile(r"^[A-Za-z0-9 _.\-@]{1,64}$")
 
 def actor_of(authorization: str | None = None, x_role: str | None = None,
              x_user: str | None = None) -> str:
-    """Best-effort demo identity: explicit user header, else role string."""
+    """Best-effort identity: authenticated session user, else explicit user header, else role."""
+    try:
+        from app import auth as _auth
+        ident = _auth.current_identity.get()
+        if ident and ident.get("username"):
+            return str(ident["username"])
+    except Exception:
+        pass
     if x_user and _USER_RE.match(x_user.strip()):
         return x_user.strip()
     from app.security import role_of

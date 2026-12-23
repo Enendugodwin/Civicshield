@@ -294,7 +294,7 @@ class MCPServer:
                     },
                     "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                     "instructions": (
-                        "CivicShield exposes a synthetic municipal water-utility estate. "
+                        "CivicShield exposes a synthetic community-network estate. "
                         "Use review_security_posture for an evidence-grounded review; never "
                         "claim a vulnerability is confirmed without checking its evidence."
                     ),
@@ -538,7 +538,7 @@ class MCPServer:
             focus = args.get("focus", "all")
             audience = args.get("audience", "technical")
             text = (
-                f"Act as a defensive cybersecurity reviewer for a small municipal water utility. "
+                f"Act as a defensive cybersecurity reviewer for a community network. "
                 f"Call review_security_posture with focus='{focus}' and audience='{audience}'. "
                 "Use only recorded evidence. Separate observed evidence from inference, do not "
                 "invent CVEs, and state where evidence is missing. Prioritize findings by "

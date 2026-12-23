@@ -12,7 +12,7 @@ capability, while AVDS adds centrally managed policy, controlled enforcement,
 typed jobs and signed self-updates on top.
 
 ```
-CivicShield control plane (FastAPI + SQLite/Postgres)
+CivicShield control plane (FastAPI + PostgreSQL 16 via psycopg)
   ├─ /api/avds/*            admin/operator GUI API (roles, audit)
   └─ /api/avds/agent/*      agent protocol (per-agent Ed25519 signatures)
               ▲

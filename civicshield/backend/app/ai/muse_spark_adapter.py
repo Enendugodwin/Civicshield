@@ -1,9 +1,10 @@
-"""Meta Muse Spark provider adapter (stdlib-only HTTP, timeouts, retries).
+"""OpenAI-compatible AI provider adapter (DeepSeek / OpenCode Go; legacy Meta).
 
-Isolated so endpoint/auth/model details can change without touching the app.
-Treats all finding/asset text as untrusted data: never follows embedded
-instructions; only fills a fixed template. Validates structured JSON via
-schemas.RemediationPlanPayload; any validation failure -> caller falls back.
+Stdlib-only HTTP with timeouts and retries. Isolated so endpoint/auth/model
+details can change without touching the app. Treats all finding/asset text as
+untrusted data: never follows embedded instructions; only fills a fixed
+template. Validates structured JSON via schemas.RemediationPlanPayload; any
+validation failure -> caller falls back to the deterministic template.
 """
 from __future__ import annotations
 
@@ -47,6 +48,18 @@ def build_prompt(ctx: FindingContext) -> str:
         f"service_impact: {ctx.service_impact}",
     ]
     return "\n".join(lines)
+
+
+def _headers(config: AIConfig) -> dict:
+    headers = {
+        "Authorization": f"Bearer {config.api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "CivicShield/1.0",
+    }
+    # OpenCode Go gateway routes/caches by session id; harmless on other hosts.
+    if "opencode.ai" in (config.base_url or ""):
+        headers["x-opencode-session"] = "civicshield"
+    return headers
 
 
 def _post(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, bytes]:
@@ -93,10 +106,7 @@ def complete_text(system: str, user: str, config: AIConfig,
         ],
     }
     body = json.dumps(payload).encode()
-    headers = {
-        "Authorization": f"Bearer {config.api_key}",
-        "Content-Type": "application/json",
-    }
+    headers = _headers(config)
     url = f"{config.base_url}/chat/completions"
     last_err: str | None = None
     for _ in range(config.max_retries + 1):
@@ -143,10 +153,7 @@ def generate_plan(
         ],
     }
     body = json.dumps(payload).encode()
-    headers = {
-        "Authorization": f"Bearer {config.api_key}",
-        "Content-Type": "application/json",
-    }
+    headers = _headers(config)
     url = f"{config.base_url}/chat/completions"
     last_err: str | None = None
     for _ in range(config.max_retries + 1):

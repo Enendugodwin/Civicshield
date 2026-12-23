@@ -10,6 +10,14 @@ from fastapi import HTTPException
 
 
 def role_of(authorization: str | None = None, x_role: str | None = None) -> str:
+    # Real authenticated identity set by the auth middleware (local/session token).
+    try:
+        from app import auth as _auth
+        ident = _auth.current_identity.get()
+        if ident and ident.get("role") in ("admin", "operator", "viewer"):
+            return ident["role"]
+    except Exception:
+        pass
     if x_role in ("admin", "operator", "viewer"):
         return x_role
     if authorization and "admin" in authorization:

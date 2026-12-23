@@ -9,13 +9,17 @@ the same VPS can host other Docker applications alongside it.
 
 - `Dockerfile` — multi-stage build (Node builds `frontend/dist`, Python runtime
   runs `uvicorn`, non-root user, healthcheck, `/data` volume).
-- `docker-compose.yml` — compose project `civicshield` with its own container,
-  network, named volume (`civicshield-data`) and a configurable published port.
-- `.env.docker.example` — template for all runtime settings.
+- `docker-compose.yml` — compose project `civicshield` with the app container,
+  a **PostgreSQL 16** database container (`civicshield-postgres`), a private
+  compose network, two named volumes (`civicshield-pgdata`, `civicshield-data`)
+  and a configurable published web port.
+- `.env.docker.example` — template for all runtime settings including Postgres
+  credentials.
 
-Runtime data — SQLite database, FixPilot store, OSV/threat/web caches — lives in
-the `civicshield-data` volume mounted at `/data`, so redeploys and restarts keep
-state.
+State lives in two volumes: **PostgreSQL data** (`civicshield-pgdata`) holds the
+application database (assets, findings, FixPilot plans, AVDS control plane),
+and `civicshield-data` (`/data`) holds the AVDS signing key and file caches, so
+redeploys and restarts keep state.
 
 ## 1. Create the Free VPS
 
@@ -88,17 +92,18 @@ containing `Dockerfile` and `docker-compose.yml`), then:
 ```bash
 cp .env.docker.example .env
 chmod 600 .env
-# optional: edit .env — set CIVICSHIELD_AI_PROVIDER=muse_spark + META_API_KEY
-# for live AI, or leave mock for the offline deterministic fallback.
+# optional: edit .env — set DEEPSEEK_API_KEY (provider defaults to deepseek;
+# leave the key empty for the offline deterministic fallback).
 
 docker compose up -d --build
 docker compose ps
 docker compose logs -f civicshield
 ```
 
-First boot creates `/data/civicshield.db` and seeds the demo estate (13 assets,
-estate `a`) when the database is empty. The healthcheck turns `healthy` within
-~25 seconds.
+First boot starts PostgreSQL, creates the schema, and seeds the demo estate
+(13 assets, estate `a`) when the database is empty. Postgres readiness is gated
+by its healthcheck before the app starts; the app healthcheck turns `healthy`
+within ~25 seconds.
 
 Verify:
 
@@ -120,14 +125,20 @@ All settings are read from `.env` next to `docker-compose.yml` (see
 |---|---|---|
 | `CIVICSHIELD_BIND` | `0.0.0.0` | Host address to publish on; use `127.0.0.1` behind a reverse proxy |
 | `CIVICSHIELD_PORT` | `8080` | Host port; make it unique per app on a shared VPS |
-| `CIVICSHIELD_SEED_ENV` | `a` | Demo estate on first boot (`a` water utility, `b` SaaS, `c` hybrid) |
+| `CIVICSHIELD_SEED_ENV` | `a` | Demo estate on first boot (`a` community network, `b` SaaS, `c` hybrid) |
 | `CIVICSHIELD_AUTO_SEED` | `1` | Seed only when the DB has no assets |
-| `CIVICSHIELD_AI_PROVIDER` | `mock` | `mock` (offline fallback), `muse_spark`, or `disabled` |
-| `META_API_KEY` | empty | Required only for `muse_spark`; never commit `.env` |
+| `CIVICSHIELD_AI_PROVIDER` | `deepseek` | `deepseek` (live when a key is set; offline fallback otherwise), `mock`, or `disabled` |
+| `DEEPSEEK_API_KEY` | empty | Required only for live DeepSeek; never commit `.env` |
+| `DEEPSEEK_API_BASE_URL` / `DEEPSEEK_MODEL_ID` | `https://api.deepseek.com/v1` / `deepseek-chat` | DeepSeek API endpoint/model (or OpenCode Go gateway `https://opencode.ai/inference/go/v1` + `deepseek-v4.1-flash`) |
 | `PROTECTOR_ENABLED` | `1` | In-process background scheduler |
-| `DATABASE_URL` | `sqlite:////data/civicshield.db` | Durable SQLite inside the volume; can point at Postgres if a driver is added |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `civicshield` / `civicshield` / `civicshield` | Bundled PostgreSQL credentials; change them in `.env` |
+| `DATABASE_URL` | `postgresql+psycopg://civicshield:civicshield@postgres:5432/civicshield` | PostgreSQL connection; must match the Postgres credentials (or point at external/managed Postgres) |
 
-Changing `.env` requires `docker compose up -d` to recreate the container.
+PostgreSQL 16 runs as the `postgres` compose service on the private compose
+network (port 5432 is not published to the host); data lives in the
+`civicshield-pgdata` volume.
+
+Changing `.env` requires `docker compose up -d` to recreate the containers.
 
 ## 5. Hosting other applications on the same VPS
 
@@ -201,21 +212,24 @@ docker compose start
 
 ### Backup and restore
 
-The `civicshield-data` volume contains everything stateful — including the
-AVDS control-plane signing key at `/data/avds_signing_key.pem` (or mount your
-own key via `AVDS_SIGNING_KEY_PATH`). Losing or rotating that key means agents
-must re-pin the new public key; back it up with the volume.
+The `civicshield-data` volume contains the AVDS control-plane signing key at
+`/data/avds_signing_key.pem` (or mount your own key via `AVDS_SIGNING_KEY_PATH`)
+and file caches. Losing or rotating that key means agents must re-pin the new
+public key; back it up with the volume. The application database lives in the
+`civicshield-pgdata` volume — back up Postgres with `pg_dump`:
 
 ```bash
-# Backup (writes a tarball in the current directory)
+# Database dump (writes civicshield-db-YYYY-MM-DD.sql in the current directory)
+docker compose exec -T postgres pg_dump -U civicshield civicshield > civicshield-db-$(date +%F).sql
+
+# Restore (stop the app first; replace filename with your backup)
+docker compose stop civicshield
+cat civicshield-db-YYYY-MM-DD.sql | docker compose exec -T postgres psql -U civicshield -d civicshield
+docker compose start civicshield
+
+# Backup runtime files (AVDS signing key/caches)
 docker run --rm -v civicshield-data:/data -v "$PWD":/backup alpine \
   tar czf /backup/civicshield-data-$(date +%F).tgz -C /data .
-
-# Restore (stop the app first; replace the filename with your backup)
-docker compose stop
-docker run --rm -v civicshield-data:/data -v "$PWD":/backup alpine \
-  sh -c 'rm -rf /data/* && tar xzf /backup/civicshield-data-YYYY-MM-DD.tgz -C /data'
-docker compose start
 ```
 
 You can put the backup command in a cron job and copy the tarballs off the VPS.
@@ -238,9 +252,16 @@ You can put the backup command in a cron job and copy the tarballs off the VPS.
 - **Permission denied writing `/data`** — you replaced the named volume with a
   bind mount owned by another UID. Either use the named volume (default) or
   `chown -R 10001:10001 <host-dir>` (the container runs as UID/GID 10001).
-- **AI answers show the offline badge** — expected with the default
-  `CIVICSHIELD_AI_PROVIDER=mock`; set the provider and `META_API_KEY` in `.env`,
-  then `docker compose up -d` and check `/api/remediation/ai/status`.
-- **Only one uvicorn worker is used** — intentional: SQLite and the in-process
-  protector scheduler are not multi-worker safe. Scale vertically or move to
-  Postgres + an external queue before running multiple replicas.
+- **AI answers show the offline badge** — expected when no key is set; set
+  `DEEPSEEK_API_KEY` (and base URL/model if using the OpenCode Go gateway) in
+  `.env`, then `docker compose up -d` and check `/api/remediation/ai/status`
+  (`mode: live`) or `/api/health`.
+- **App exits with a Postgres connection error** — check `docker compose ps`
+  shows `civicshield-postgres` healthy and that `DATABASE_URL` credentials match
+  `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` in `.env`. Changing only
+  one of them causes authentication failures.
+- **Only one uvicorn worker is used** — the in-process protector scheduler and
+  SQLite-style single-node assumptions are not multi-worker safe yet; scale
+  vertically or add an external job queue/lock before running multiple replicas.
+  PostgreSQL is the database backend; SQLite remains only as an explicit test
+  override.

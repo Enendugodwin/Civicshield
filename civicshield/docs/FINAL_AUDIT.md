@@ -1,11 +1,12 @@
 # CivicShield — final audit (Phases 0–7)
 
 Date: 2026-10-29 (UTC). Backend: FastAPI + SQLAlchemy + SQLite (WAL).
-Frontend: React/TypeScript + Vite. AI: Meta Muse Spark (`muse-spark-1.3`)
-with deterministic offline fallback. Verified (latest run): **163 backend
+Frontend: React/TypeScript + Vite. AI: DeepSeek (`deepseek-v4.1-flash` via OpenCode Go gateway or direct DeepSeek API)
+with deterministic offline fallback. Verified (latest run): **161 backend
 tests pass** (including 15 AVDS agent/assistance tests; plus 14 root engine
-tests), `tsc --noEmit` clean, `npm run build` succeeds, Docker runtime layout
-simulated (API + SPA + auto-seed + `/data` volume), live probes +
+tests), `tsc --noEmit` clean, `npm run build` succeeds, Docker image built in
+Oracle Cloud Shell with Podman and run end-to-end against PostgreSQL 16
+(47 tables, 13 seeded assets, API + SPA + AVDS healthy), live probes +
 screenshots for every phase.
 
 ## Status labels
@@ -38,7 +39,7 @@ screenshots for every phase.
 | AVDS centrally managed endpoint agent (enrollment, signed policy/jobs, approvals, signed updates/rollbacks, rollouts, capabilities, CivicShield evidence assistance, GUI) | Implemented and tested | `avds_agent/`, `backend/app/avds/`, `test_avds.py` (15), `frontend/src/pages/AVDSAgents.tsx`, `docs/AVDS_AGENT.md` |
 | Real authentication (SSO/OAuth, passwords) | Not implemented | demo `X-Role` header only; see limitations |
 | Multi-tenancy / tenant isolation | Not implemented | single-estate demo; next: org-scoped queries |
-| Alembic / Postgres deployment | Not implemented | versioned SQLite migrations ship; next: Alembic |
+| Alembic / Postgres deployment | Postgres backend implemented | PostgreSQL 16 via psycopg + compose; Alembic migrations still future work |
 | Production secret store, TLS termination | Not implemented | `.env` + gitignored keys; deploy concern |
 
 ## Test results (this audit)

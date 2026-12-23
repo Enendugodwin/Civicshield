@@ -152,7 +152,7 @@ def build_review(db: Session, focus: str = "all", audience: str = "technical") -
     lines = [
         f"# CivicShield security review — {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}",
         "",
-        f"**Scope:** {summary['assets']} active assets in a small municipal water utility. "
+        f"**Scope:** {summary['assets']} active assets in a community network. "
         f"**Focus:** {summary['focus']}. **Audience:** {summary['audience']}.",
         "",
         "## Executive summary",

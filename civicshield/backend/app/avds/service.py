@@ -532,9 +532,17 @@ def apply_civicshield_assist(db: Session, agent: AVDSAgent, result: Dict[str, An
         return {"linked": True, "asset_id": asset.id, "reason": "evidence_too_large"}
     asset.evidence_json = encoded
     asset.updated_at = now
-    if not (asset.os_name or "").strip():
-        inv = _loads(agent.inventory_json, {}) or {}
-        asset.os_name = str(ev.get("os", {}).get("name") if isinstance(ev.get("os"), dict) else "") or str(inv.get("os_version") or "")
+    inv = _loads(agent.inventory_json, {}) or {}
+    os_from_ev = str(ev.get("os", {}).get("name") if isinstance(ev.get("os"), dict) else "") or str(inv.get("os_version") or "")
+    if os_from_ev:
+        asset.os_name = os_from_ev[:120]
+    net = ev.get("network") if isinstance(ev.get("network"), dict) else {}
+    ip_from_ev = str(net.get("ip_address") or "").strip()
+    mac_from_ev = str(net.get("mac_address") or "").strip()
+    if ip_from_ev:
+        asset.ip_address = ip_from_ev[:64]
+    if mac_from_ev:
+        asset.mac_address = mac_from_ev[:64]
     db.commit()
     summary: Dict[str, Any] = {}
     try:

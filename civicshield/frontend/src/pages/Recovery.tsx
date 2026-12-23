@@ -79,7 +79,7 @@ export default function Recovery() {
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
         <div className="kpi">
           <div className="kpi-label">Services ready</div>
-          <div className="kpi-value" style={{ color: services.length && ready === services.length ? '#34D399' : '#FBBF24' }}>
+          <div className="kpi-value" style={{ color: services.length && ready === services.length ? '#2dd4bf' : '#facc15' }}>
             {services.length ? `${ready}/${services.length}` : '—'}
           </div>
           <div className="text-[10px] text-slate-500">documented procedure, backup link, RTO</div>
@@ -96,7 +96,7 @@ export default function Recovery() {
         </div>
         <div className="kpi">
           <div className="kpi-label">RTO status</div>
-          <div className="kpi-value" style={{ color: rtoRows.length && rtoRows.every(([, ok]) => ok) ? '#34D399' : rtoRows.length ? '#F87171' : '#94A3B8' }}>
+          <div className="kpi-value" style={{ color: rtoRows.length && rtoRows.every(([, ok]) => ok) ? '#2dd4bf' : rtoRows.length ? '#f43f5e' : '#94a3b8' }}>
             {rtoRows.length ? `${rtoRows.filter(([, ok]) => ok).length}/${rtoRows.length}` : '—'}
           </div>
           <div className="text-[10px] text-slate-500">affected services inside RTO</div>

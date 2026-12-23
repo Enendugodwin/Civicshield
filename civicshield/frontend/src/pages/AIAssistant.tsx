@@ -33,7 +33,7 @@ function renderMd(text: string): string {
       const code = (nl >= 0 ? part.slice(nl + 1) : part).replace(/\n$/, '');
       return `<div class="my-1.5 overflow-hidden rounded-md border border-line/70">` +
         (lang ? `<div class="bg-black/30 px-2 py-1 font-mono text-[10px] text-slate-500">${esc(lang)}</div>` : '') +
-        `<pre class="overflow-x-auto bg-black/30 p-2 font-mono text-[11.5px] leading-relaxed text-slate-200">${esc(code) || ' '}</pre></div>`;
+        `<pre class="max-w-full overflow-x-auto whitespace-pre-wrap break-words bg-black/30 p-2 font-mono text-[12px] leading-relaxed text-slate-200">${esc(code) || ' '}</pre></div>`;
     }
     return part.split('\n').map((line) => {
       const t = line.trimEnd();
@@ -42,9 +42,9 @@ function renderMd(text: string): string {
         return `<div class="mb-1 mt-2 text-[12.5px] font-semibold text-slate-100">${inlineMd(t.replace(/^#{1,3}\s/, ''))}</div>`;
       }
       if (/^(\d+[.)]|[-*])\s/.test(t)) {
-        return `<div class="flex gap-1.5"><span class="text-accent-soft" aria-hidden="true">•</span><span>${inlineMd(t.replace(/^(\d+[.)]|[-*])\s/, ''))}</span></div>`;
+        return `<div class="flex gap-1.5 break-words"><span class="text-accent-soft" aria-hidden="true">•</span><span>${inlineMd(t.replace(/^(\d+[.)]|[-*])\s/, ''))}</span></div>`;
       }
-      return `<p class="mb-1 last:mb-0">${inlineMd(t)}</p>`;
+      return `<p class="mb-1 last:mb-0 break-words">${inlineMd(t)}</p>`;
     }).join('');
   }).join('');
 }
@@ -144,7 +144,7 @@ export default function AIAssistant() {
   const streamMessage = async (id: number, text: string, signal: AbortSignal,
     onChunk: (full: string) => void): Promise<{ full: string; meta: any }> => {
     const url = `/api/ai/conversations/${id}/stream?message=${encodeURIComponent(text)}`;
-    const res = await fetch(url, { signal, headers: { 'X-Role': localStorage.getItem('cs_role') ?? 'admin' } });
+    const res = await fetch(url, { signal, headers: { 'X-Tenant': localStorage.getItem('cs_tenant') ?? 'live', 'X-Role': localStorage.getItem('cs_role') ?? 'admin', ...(localStorage.getItem('cs_token') ? { Authorization: `Bearer ${localStorage.getItem('cs_token')}` } : {}) } });
     if (!res.ok || !res.body) throw new Error(`${res.status} ${res.statusText}`);
     const reader = res.body.getReader();
     const dec = new TextDecoder();
@@ -313,8 +313,8 @@ export default function AIAssistant() {
     <Page title="AI Assistant" crumb="CivicShield / Security Workflow / AI Assistant"
       actions={<span className="text-[11px] text-slate-500">Grounded in live records · writes need approval</span>}>
       {err && <Err msg={err} retry={() => setErr('')} />}
-      <div className="grid gap-3 lg:grid-cols-[16rem_1fr]">
-        <div className={`${sideOpen ? 'fixed inset-y-0 left-0 z-40 flex w-[min(20rem,86vw)] flex-col bg-rail p-3' : 'hidden'} lg:static lg:flex lg:flex-col`}>
+      <div className="grid min-w-0 gap-3 lg:grid-cols-[18rem_minmax(0,1fr)]">
+        <div className={`${sideOpen ? 'fixed inset-y-0 left-0 z-40 flex w-[min(22rem,88vw)] flex-col bg-rail p-3 shadow-2xl' : 'hidden'} min-w-0 lg:static lg:flex lg:flex-col`}>
           <div className="mb-2 flex items-center gap-1.5">
             <button className="btn flex-1" onClick={newChat}><Plus size={14} aria-hidden="true" /> New chat</button>
             <button className="btn-sec" aria-label="Import conversation from JSON file"
@@ -339,11 +339,12 @@ export default function AIAssistant() {
                     onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(c.id); if (e.key === 'Escape') setEditing(null); }}
                     onBlur={() => saveTitle(c.id)} autoFocus aria-label="Conversation title" />
                 ) : (
-                  <button className="min-w-0 flex-1 truncate text-left text-[12.5px] text-slate-200" onClick={() => loadConv(c.id)} title={c.preview}>
+                  <button className="min-w-0 flex-1 break-words text-left text-[13px] leading-snug text-slate-100" onClick={() => loadConv(c.id)} title={c.title || c.preview}
+                    style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
                     {c.title || 'New conversation'}
                   </button>
                 )}
-                <button className="shrink-0 rounded p-1 text-slate-600 hover:text-slate-200" aria-label={`Rename conversation ${c.title}`}
+                <button className="shrink-0 rounded p-1 text-slate-500 hover:text-slate-200" aria-label={`Rename conversation ${c.title}`}
                   onClick={() => { setEditing(c.id); setEditTitle(c.title); }}><Pencil size={12} /></button>
                 <button className="shrink-0 rounded p-1 text-slate-600 hover:text-red-300" aria-label={`Delete conversation ${c.title}`}
                   onClick={() => removeConv(c.id)}><Trash2 size={12} /></button>
@@ -352,26 +353,28 @@ export default function AIAssistant() {
           </div>
         </div>
 
-        <div className="card flex min-h-[60vh] flex-col">
+        <div className="card flex min-h-[60vh] min-w-0 flex-col overflow-x-hidden">
           {gone && (
             <div className="mb-2 rounded-md border border-amber-300/30 bg-amber-500/[0.07] px-2.5 py-2 text-[12.5px] text-amber-300" role="status">
               This conversation expired after 24 hours of inactivity — history stays readable, but no new messages. Start a new chat to continue.
             </div>
           )}
-          <div className="mb-2 flex items-center gap-2">
-            <button className="btn-sec lg:hidden" onClick={() => setSideOpen(true)} aria-label="Open history"><Search size={0} />History</button>
-            <button className="btn-sec ml-auto" onClick={exportConv} disabled={cid == null} aria-label="Export conversation as JSON">
-              <Download size={13} aria-hidden="true" /> Export
-            </button>
-            {lastAsset != null && (
-              <span className="badge border border-line/70 bg-raised/30 !text-slate-300">Context: asset #{lastAsset}</span>
-            )}
-            <span className="ml-auto flex items-center gap-1.5 text-[11px] text-slate-500">
-              <Bot size={13} aria-hidden="true" /> {busy ? 'Working…' : 'Ready'}
+          <div className="mb-2 flex min-w-0 flex-wrap items-center gap-2">
+            <button className="btn-sec lg:hidden" onClick={() => setSideOpen(true)} aria-label="Open history">History</button>
+            <span className="ml-auto flex flex-wrap items-center gap-2">
+              {lastAsset != null && (
+                <span className="badge border border-line/70 bg-raised/30 !text-slate-300">Context: asset #{lastAsset}</span>
+              )}
+                <span className="flex items-center gap-1.5 text-[12px] text-slate-400">
+                <Bot size={13} aria-hidden="true" /> {busy ? 'Working…' : 'Ready'}
+              </span>
+              <button className="btn-sec" onClick={exportConv} disabled={cid == null} aria-label="Export conversation as JSON">
+                <Download size={13} aria-hidden="true" /> Export
+              </button>
             </span>
           </div>
 
-          <div className="grid max-h-[55vh] min-h-[40vh] flex-1 content-start gap-2 overflow-y-auto pr-1 lg:max-h-[calc(100dvh-24rem)]" aria-live="polite" aria-label="Messages">
+          <div className="grid max-h-[55vh] min-h-[40vh] min-w-0 flex-1 content-start gap-2 overflow-y-auto overflow-x-hidden pr-1 lg:max-h-[calc(100dvh-24rem)]" aria-live="polite" aria-label="Messages">
             {msgs.length === 0 && (
               <div className="grid gap-3 py-6 text-center">
                 <Bot size={28} className="mx-auto text-accent-soft" aria-hidden="true" />
@@ -381,7 +384,7 @@ export default function AIAssistant() {
                 </p>
                 <div className="mx-auto grid w-full max-w-[34rem] gap-1.5 sm:grid-cols-2">
                   {SUGGESTIONS.map((s) => (
-                    <button key={s} className="btn-sec justify-start text-left" disabled={busy} onClick={() => send(s)}>{s}</button>
+                    <button key={s} className="btn-sec justify-start whitespace-normal text-left" disabled={busy} onClick={() => send(s)}>{s}</button>
                   ))}
                 </div>
               </div>
@@ -389,20 +392,20 @@ export default function AIAssistant() {
             {msgs.map((m) => {
               const task = lastTask(m);
               return (
-                <div key={m.id} className={`max-w-full rounded-lg border px-3 py-2 text-[13px] leading-relaxed ${m.role === 'user' ? 'justify-self-end border-accent/30 bg-accent/[0.08] text-slate-100' : 'border-line/70 bg-raised/30 text-slate-300'}`}>
-                  <div className="mb-1 flex items-center gap-2">
-                    <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-slate-500">{m.role === 'user' ? 'You' : m.role === 'tool' ? 'Tool result' : 'Assistant'}</span>
+                <div key={m.id} className={`min-w-0 max-w-full overflow-hidden rounded-lg border px-3 py-2 text-[13.5px] leading-relaxed [overflow-wrap:anywhere] ${m.role === 'user' ? 'justify-self-end border-accent/30 bg-accent/[0.08] text-slate-100' : 'border-line/70 bg-raised/30 text-slate-200'}`}>
+                  <div className="mb-1 flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-slate-400">{m.role === 'user' ? 'You' : m.role === 'tool' ? 'Tool result' : 'Assistant'}</span>
                     {m.role === 'assistant' && m.meta?.model_used && !m.meta?.streaming && (
-                      <span className="rounded border border-line/70 bg-black/20 px-1 py-px font-mono text-[9.5px] text-slate-500" title={m.meta.model_used === 'fallback' ? 'Answered from the offline deterministic template' : 'Drafted by the live model from verified records'}>
+                      <span className="rounded border border-line/70 bg-black/20 px-1 py-px font-mono text-[10.5px] text-slate-400" title={m.meta.model_used === 'fallback' ? 'Answered from the offline deterministic template' : 'Drafted by the live model from verified records'}>
                         {m.meta.model_used === 'fallback' ? 'offline template' : m.meta.model_used === 'policy' ? 'access policy' : `model: ${m.meta.model_used}`}
                       </span>
                     )}
                     {m.meta?.streaming && <Loader2 size={11} className="animate-spin text-accent-soft" aria-hidden="true" />}
                     <span className="ml-auto flex items-center gap-1">
-                      <button className="rounded p-0.5 text-slate-600 hover:text-slate-200" aria-label="Copy message"
+                      <button className="rounded p-0.5 text-slate-500 hover:text-slate-200" aria-label="Copy message"
                         onClick={() => copy(m.id, m.content)}>{copied === m.id ? <Check size={12} className="text-emerald-300" /> : <Copy size={12} />}</button>
                       {m.role === 'assistant' && !m.meta?.streaming && (
-                        <button className="rounded p-0.5 text-slate-600 hover:text-slate-200" aria-label="Retry response" onClick={retry} disabled={busy}><RotateCcw size={12} /></button>
+                        <button className="rounded p-0.5 text-slate-500 hover:text-slate-200" aria-label="Retry response" onClick={retry} disabled={busy}><RotateCcw size={12} /></button>
                       )}
                     </span>
                   </div>
@@ -435,12 +438,12 @@ export default function AIAssistant() {
             {followups.length > 0 && (
               <div className="mb-1.5 flex flex-wrap gap-1.5" aria-label="Suggested follow-ups">
                 {followups.map((s) => (
-                  <button key={s} className="btn-sec py-1 text-[11.5px]" disabled={busy || gone} onClick={() => send(s)}>{s}</button>
+                  <button key={s} className="btn-sec whitespace-normal py-1 text-[12px]" disabled={busy || gone} onClick={() => send(s)}>{s}</button>
                 ))}
               </div>
             )}
             <div className="flex items-end gap-1.5">
-              <textarea ref={inputRef} className="input max-h-36 min-h-[38px] flex-1 resize-none" rows={1}
+              <textarea ref={inputRef} className="input max-h-36 min-h-[38px] min-w-0 flex-1 resize-none" rows={1}
                 placeholder={gone ? 'Conversation expired — start a new chat' : 'Ask about assets, findings, incidents, threats, recovery… (Ctrl+K to focus)'}
                 aria-label="Message the assistant" disabled={gone}
                 value={input}

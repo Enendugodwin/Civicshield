@@ -55,6 +55,48 @@ class LinuxPlatform(BasePlatform):
             "kernel": _platform.release(),
         }
 
+    def collect_network(self) -> Dict[str, Any]:
+        import glob
+        import re
+        primary_ip = ""
+        interfaces: List[Dict[str, str]] = []
+        mac_by_iface: Dict[str, str] = {}
+        for addr_path in sorted(glob.glob("/sys/class/net/*/address")):
+            iface = addr_path.split(os.sep)[-2]
+            try:
+                mac_by_iface[iface] = _read_text(addr_path, 64).strip().lower()
+            except Exception:
+                pass
+        try:
+            proc = subprocess.run(
+                ["ip", "-o", "-4", "addr", "show", "scope", "global"],
+                capture_output=True, text=True, timeout=3, check=False,
+            )
+            for line in proc.stdout.splitlines():
+                m = re.search(r"^\d+:\s+([^\s@]+).*?\binet\s+([0-9.]+)/", line)
+                if not m:
+                    continue
+                iface, ip = m.group(1), m.group(2)
+                if iface == "lo" or iface.startswith(("docker", "br-", "veth")):
+                    continue
+                mac = mac_by_iface.get(iface, "")
+                interfaces.append({"name": iface, "ip_address": ip, "mac_address": mac})
+                if not primary_ip:
+                    primary_ip = ip
+        except Exception:
+            pass
+        primary_mac = ""
+        for row in interfaces:
+            if row.get("ip_address") == primary_ip and row.get("mac_address"):
+                primary_mac = row["mac_address"]
+                break
+        if not primary_mac:
+            for iface, mac in mac_by_iface.items():
+                if iface != "lo" and not iface.startswith(("docker", "br-", "veth")) and mac:
+                    primary_mac = mac
+                    break
+        return {"ip_address": primary_ip, "mac_address": primary_mac, "interfaces": interfaces}
+
     def collect_software(self) -> List[Dict[str, str]]:
         out: List[Dict[str, str]] = []
         try:

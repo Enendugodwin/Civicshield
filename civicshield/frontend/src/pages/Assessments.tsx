@@ -194,7 +194,7 @@ export default function Assessments() {
             </div>
             <div className="kpi">
               <div className="kpi-label">Failed controls</div>
-              <div className="kpi-value" style={{ color: configFailed ? '#F87171' : '#34D399' }}>{configFailed}</div>
+              <div className="kpi-value" style={{ color: configFailed ? '#f43f5e' : '#2dd4bf' }}>{configFailed}</div>
               <div className="text-[10px] text-slate-500">
                 {counts.FAIL} total incl. CVEs · {prevCounts && delta('FAIL') != null
                   ? `${delta('FAIL')! >= 0 ? '+' : ''}${delta('FAIL')} vs ${prevLabel ?? 'previous'}`
@@ -203,12 +203,12 @@ export default function Assessments() {
             </div>
             <div className="kpi">
               <div className="kpi-label">Known vulnerabilities</div>
-              <div className="kpi-value" style={{ color: cveRows.length ? '#F87171' : '#34D399' }}>{cveRows.length}</div>
+              <div className="kpi-value" style={{ color: cveRows.length ? '#f43f5e' : '#2dd4bf' }}>{cveRows.length}</div>
               <div className="text-[10px] text-slate-500">{cveCritical} critical · version evidence</div>
             </div>
             <div className="kpi">
               <div className="kpi-label">Missing evidence</div>
-              <div className="kpi-value" style={{ color: counts.UNKNOWN ? '#FBBF24' : '#34D399' }}>{counts.UNKNOWN}</div>
+              <div className="kpi-value" style={{ color: counts.UNKNOWN ? '#facc15' : '#2dd4bf' }}>{counts.UNKNOWN}</div>
               <div className="text-[10px] text-slate-500">controls reported as unknown</div>
             </div>
             <div className="kpi">
@@ -352,7 +352,7 @@ export default function Assessments() {
                       {(['PASS', 'FAIL', 'UNKNOWN'] as const).map((k) => counts[k] > 0 && (
                         <span key={k} style={{
                           width: `${(counts[k] / Math.max(1, results.length)) * 100}%`,
-                          background: k === 'PASS' ? '#34D399' : k === 'FAIL' ? '#F87171' : '#FBBF24',
+                          background: k === 'PASS' ? '#2dd4bf' : k === 'FAIL' ? '#f43f5e' : '#facc15',
                         }} />
                       ))}
                     </div>

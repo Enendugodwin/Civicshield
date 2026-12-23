@@ -13,7 +13,7 @@ AGENT_VERSION = "1.0.0"
 MIN_SUPPORTED_VERSION_DEFAULT = "1.0.0"
 
 # ---------------------------------------------------------------------------
-# Jobs: allowlisted types only. There is no remote shell / command job.
+# Jobs: allowlisted typed operations. SHELL_COMMAND backs the admin-approved Live Terminal.
 # ---------------------------------------------------------------------------
 JOB_TYPES: Tuple[str, ...] = (
     "INVENTORY_REFRESH",
@@ -30,6 +30,7 @@ JOB_TYPES: Tuple[str, ...] = (
     "POLICY_ROLLBACK",
     "AGENT_ROLLBACK",
     "AGENT_UNINSTALL",
+    "SHELL_COMMAND",
 )
 
 # Jobs that change host state, policy enforcement or agent lifecycle require
@@ -42,6 +43,7 @@ SENSITIVE_JOB_TYPES = frozenset({
     "AGENT_ROLLBACK",
     "AGENT_RESTART",
     "AGENT_UNINSTALL",
+    "SHELL_COMMAND",
 })
 
 # ---------------------------------------------------------------------------
@@ -129,6 +131,21 @@ MODULE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "requires_approval": True,
         "default_enabled": False,
     },
+    "terminal.remote": {
+        "module_id": "terminal.remote",
+        "name": "Live Terminal",
+        "version": "1.0.0",
+        "description": "Admin-approved command execution for the CivicShield Live Terminal. Runs as the agent service account; every command is audited.",
+        "supported_os": ["linux", "windows"],
+        "supported_arch": _ANY_ARCH,
+        "required_permissions": ["host-shell"],
+        "dependencies": [],
+        "operations": ["SHELL_COMMAND"],
+        "compatibility": {"min_agent_version": "1.0.0"},
+        "can_enforce": True,
+        "requires_approval": True,
+        "default_enabled": True,
+    },
     "update.self": {
         "module_id": "update.self",
         "name": "Signed Self-Update Manager",
@@ -169,13 +186,14 @@ JOB_ALLOWED_KEYS: Dict[str, set] = {
     "AGENT_RESTART": {"delay_seconds"},
     "POLICY_ROLLBACK": set(),
     "AGENT_UNINSTALL": {"confirm"},
+    "SHELL_COMMAND": {"command", "timeout_seconds"},
 }
 
 # Approved agent configuration keys and their constraints. Unknown keys are
 # rejected so configuration can never become a code/command channel.
 CONFIG_KEYS: Dict[str, Dict[str, Any]] = {
     "heartbeat_interval_seconds": {"type": "int", "min": 5, "max": 3600, "default": 30},
-    "poll_interval_seconds": {"type": "int", "min": 3, "max": 600, "default": 10},
+    "poll_interval_seconds": {"type": "int", "min": 3, "max": 600, "default": 3},
     "log_level": {"type": "enum", "values": ["debug", "info", "warning", "error"], "default": "info"},
     "telemetry_upload": {"type": "bool", "default": True},
     "enforcement_actions": {"type": "action_list", "default": []},
@@ -338,6 +356,13 @@ def validate_job_params(job_type: str, params: Any) -> Dict[str, Any]:
         if params.get("confirm") is not True:
             raise ValueError("AGENT_UNINSTALL requires confirm=true")
         out["confirm"] = True
+    elif job_type == "SHELL_COMMAND":
+        command = params.get("command")
+        if not isinstance(command, str) or not command.strip() or len(command) > 4000 or "\x00" in command:
+            raise ValueError("command must be 1..4000 characters")
+        out["command"] = command
+        if "timeout_seconds" in params and params["timeout_seconds"] is not None:
+            out["timeout_seconds"] = _as_int(params["timeout_seconds"], "timeout_seconds", 1, 60)
     return out
 
 

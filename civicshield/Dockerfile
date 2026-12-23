@@ -17,10 +17,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/app/backend:/app \
     CIVICSHIELD_DATA_DIR=/data \
-    DATABASE_URL=sqlite:////data/civicshield.db \
-    CIVICSHIELD_AUTO_SEED=1 \
-    CIVICSHIELD_AI_PROVIDER=mock
+    DATABASE_URL=postgresql+psycopg://civicshield:civicshield@postgres:5432/civicshield \
+    CIVICSHIELD_AUTO_SEED=0 \
+    CIVICSHIELD_AI_PROVIDER=deepseek
 
 WORKDIR /app
 
@@ -38,9 +39,12 @@ COPY backend/ /app/backend/
 # and the shared AVDS agent spec/crypto package used by the control plane.
 COPY baseline_guard.py impact_engine.py /app/
 COPY avds_agent/ /app/avds_agent/
+COPY deploy/agent/ /app/deploy/agent/
 COPY --from=frontend-build /build/frontend/dist /app/frontend/dist
 RUN chown -R root:root /app && chmod -R a-w /app
 
+# uvicorn resolves `app.main` from /app/backend.
+WORKDIR /app/backend
 USER civicshield
 EXPOSE 8000
 VOLUME ["/data"]

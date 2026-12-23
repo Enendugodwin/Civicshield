@@ -37,6 +37,30 @@ class WindowsPlatform(BasePlatform):
             "kernel": _platform.version(),
         }
 
+    def collect_network(self) -> Dict[str, Any]:
+        import socket
+        import subprocess
+        ip_address = ""
+        mac_address = ""
+        try:
+            ip_address = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            pass
+        try:
+            p = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-NetIPConfiguration | Where-Object {$_.IPv4DefaultGateway -ne $null} | Select-Object -First 1 | ForEach-Object { $_.IPv4Address.IPAddress; $_.NetAdapter.MacAddress }"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            lines = [x.strip() for x in p.stdout.splitlines() if x.strip()]
+            if len(lines) >= 1 and lines[0]:
+                ip_address = lines[0]
+            if len(lines) >= 2 and lines[1]:
+                mac_address = lines[1].lower()
+        except Exception:
+            pass
+        return {"ip_address": ip_address, "mac_address": mac_address}
+
     def collect_software(self) -> List[Dict[str, str]]:
         out: List[Dict[str, str]] = []
         try:

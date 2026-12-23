@@ -2,13 +2,22 @@
 
 Never read API keys in frontend code. All values come from backend env vars.
 
-Vars:
-  CIVICSHIELD_AI_PROVIDER: "muse_spark" | "mock" | "disabled" (default: mock)
-  META_API_KEY: bearer token for Meta Model API (required for muse_spark)
-  META_API_BASE_URL: override base URL (default https://api.meta.com/v1)
-  META_MODEL_ID: model identifier (default "muse-spark")
-  AI_TIMEOUT_SECONDS: per-request timeout (default 15.0)
-  AI_MAX_RETRIES: retries on transient errors (default 1)
+Primary provider: DeepSeek (OpenAI-compatible chat-completions API)
+  CIVICSHIELD_AI_PROVIDER: "deepseek" | "muse_spark" | "mock" | "disabled"
+                           (default: mock)
+  DEEPSEEK_API_KEY: bearer token for DeepSeek / OpenCode Go gateway
+  DEEPSEEK_API_BASE_URL: override base URL (default https://api.deepseek.com/v1)
+  DEEPSEEK_MODEL_ID: model identifier (default "deepseek-chat";
+                     OpenCode Go gateway example: "deepseek-v4.1-flash")
+  OPENCODE_GO_API_KEY / OPENCODE_GO_BASE_URL / OPENCODE_GO_MODEL_ID: optional
+    aliases used when the DeepSeek variables are unset (OpenCode Go serves
+    DeepSeek models from https://opencode.ai/inference/go/v1).
+
+Legacy Meta Muse Spark vars are still read when provider == "muse_spark":
+  META_API_KEY, META_API_BASE_URL (default https://api.meta.com/v1),
+  META_MODEL_ID (default "muse-spark").
+
+Common: AI_TIMEOUT_SECONDS (default 15.0), AI_MAX_RETRIES (default 1).
 """
 from __future__ import annotations
 
@@ -17,7 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DEFAULT_BASE_URL = "https://api.meta.com/v1"
+DEEPSEEK_DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
+DEEPSEEK_DEFAULT_MODEL_ID = "deepseek-chat"
+DEFAULT_BASE_URL = "https://api.meta.com/v1"  # legacy Meta Muse Spark
 DEFAULT_MODEL_ID = "muse-spark"
 
 
@@ -25,14 +36,14 @@ DEFAULT_MODEL_ID = "muse-spark"
 class AIConfig:
     provider: str = "mock"
     api_key: str | None = None
-    base_url: str = DEFAULT_BASE_URL
-    model_id: str = DEFAULT_MODEL_ID
+    base_url: str = DEEPSEEK_DEFAULT_BASE_URL
+    model_id: str = DEEPSEEK_DEFAULT_MODEL_ID
     timeout_seconds: float = 15.0
     max_retries: int = 1
 
     @property
     def model_enabled(self) -> bool:
-        return self.provider == "muse_spark" and bool(self.api_key)
+        return self.provider in ("deepseek", "muse_spark") and bool(self.api_key)
 
 
 #: Path of the .env file most recently loaded by _load_dotenv (None if none).
@@ -44,8 +55,6 @@ LAST_DOTENV_FILE: str | None = None
 def _load_dotenv() -> str | None:
     """Load KEY=VALUE lines from a nearby .env into os.environ (no override).
 
-    The backend previously read os.environ only, so a key saved in a `.env`
-    file was silently ignored (status stayed mock/offline-fallback).
     Searches: $CIVICSHIELD_DOTENV, cwd/.env, this file's backend/ and repo
     parents' .env. Stdlib only; missing files are a no-op. Returns the first
     file that contributed at least one value, else None.
@@ -94,12 +103,23 @@ def _load_dotenv() -> str | None:
     return loaded_from
 
 
+def _first(src: dict, *names: str, default: str | None = None) -> str | None:
+    for name in names:
+        value = src.get(name)
+        if value:
+            return str(value)
+    return default
+
+
 def load_ai_config(env: dict | None = None) -> AIConfig:
     if env is None:
         _load_dotenv()
     src = env if env is not None else os.environ
-    provider = str(src.get("CIVICSHIELD_AI_PROVIDER", "mock")).strip().lower()
-    if provider not in ("muse_spark", "mock", "disabled"):
+    provider = str(src.get("CIVICSHIELD_AI_PROVIDER", "mock")).strip().lower().replace("-", "_")
+    aliases = {"opencode_go": "deepseek", "opencode_go_gateway": "deepseek",
+               "meta": "muse_spark", "metamuse": "muse_spark", "muse": "muse_spark"}
+    provider = aliases.get(provider, provider)
+    if provider not in ("deepseek", "muse_spark", "mock", "disabled"):
         provider = "mock"
     try:
         timeout = float(src.get("AI_TIMEOUT_SECONDS", 15.0))
@@ -111,11 +131,22 @@ def load_ai_config(env: dict | None = None) -> AIConfig:
     except (TypeError, ValueError):
         retries = 1
     retries = min(max(retries, 0), 3)
+
+    if provider == "muse_spark":
+        api_key = _first(src, "META_API_KEY")
+        base_url = _first(src, "META_API_BASE_URL", default=DEFAULT_BASE_URL)
+        model_id = _first(src, "META_MODEL_ID", default=DEFAULT_MODEL_ID)
+    else:
+        api_key = _first(src, "DEEPSEEK_API_KEY", "OPENCODE_GO_API_KEY")
+        base_url = _first(src, "DEEPSEEK_API_BASE_URL", "OPENCODE_GO_BASE_URL",
+                          "OPENCODE_GO_API_BASE_URL", default=DEEPSEEK_DEFAULT_BASE_URL)
+        model_id = _first(src, "DEEPSEEK_MODEL_ID", "OPENCODE_GO_MODEL_ID",
+                          default=DEEPSEEK_DEFAULT_MODEL_ID)
     return AIConfig(
         provider=provider,
-        api_key=src.get("META_API_KEY") or None,
-        base_url=str(src.get("META_API_BASE_URL", DEFAULT_BASE_URL)).rstrip("/"),
-        model_id=str(src.get("META_MODEL_ID", DEFAULT_MODEL_ID)),
+        api_key=api_key or None,
+        base_url=str(base_url or DEEPSEEK_DEFAULT_BASE_URL).rstrip("/"),
+        model_id=str(model_id or DEEPSEEK_DEFAULT_MODEL_ID),
         timeout_seconds=timeout,
         max_retries=retries,
     )

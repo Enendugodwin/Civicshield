@@ -88,7 +88,7 @@ def test_recovery_scenarios_and_readiness():
     by_name = {s["service"]: s for s in ready["services"]}
     assert by_name["Billing Service"]["ready"] is False  # no recovery procedure documented
     assert "recovery_procedure" in by_name["Billing Service"]["failed_criteria"]
-    assert by_name["Safe Water Delivery"]["ready"] is True
+    assert by_name["Plant Monitoring"]["ready"] is True
 
 
 def test_incident_summary_and_posture_report():

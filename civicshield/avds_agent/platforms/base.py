@@ -32,6 +32,10 @@ class BasePlatform:
     def collect_software(self) -> List[Dict[str, str]]:
         raise NotImplementedError
 
+    def collect_network(self) -> Dict[str, Any]:
+        """Read-only primary IP/MAC and interface summary (best effort)."""
+        return {}
+
     def collect_evidence(self, quick: bool = False, exposure: str | None = None) -> Dict[str, Any]:
         """Read-only evidence shaped for CivicShield baseline_guard/vuln_intel.
 
@@ -56,11 +60,67 @@ class BasePlatform:
             sw = self.collect_software()
             if sw:
                 evidence["software"] = sw[:80]
+        try:
+            net = self.collect_network()
+            if isinstance(net, dict) and net:
+                existing = evidence.get("network") if isinstance(evidence.get("network"), dict) else {}
+                evidence["network"] = {**existing, **net}
+        except Exception:  # noqa: BLE001 - network discovery is best effort
+            pass
         if exposure:
             evidence.setdefault("network", {})
             evidence["network"]["remote_admin_exposed"] = exposure in ("wan", "internet")
             evidence["network"]["zone"] = exposure
         return evidence
+
+    def run_shell_command(self, command: str, timeout_seconds: int = 30) -> Dict[str, Any]:
+        """Execute one admin-approved command and return bounded output."""
+        import os
+        import subprocess
+        import time as _time
+        started = _time.time()
+        args = (["cmd.exe", "/d", "/s", "/c", command] if self.os_name == "windows"
+                else ["/bin/sh", "-lc", command])
+        limit = 64000
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True,
+                                  timeout=max(1, min(int(timeout_seconds), 60)), check=False)
+            out = proc.stdout or ""
+            err = proc.stderr or ""
+            return {
+                "command": command,
+                "exit_code": proc.returncode,
+                "stdout": out[:limit],
+                "stderr": err[:limit],
+                "truncated": len(out) > limit or len(err) > limit,
+                "duration_ms": int((_time.time() - started) * 1000),
+                "cwd": os.getcwd(),
+                "timed_out": False,
+            }
+        except subprocess.TimeoutExpired as exc:
+            out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            return {
+                "command": command,
+                "exit_code": 124,
+                "stdout": out[:limit],
+                "stderr": (err + f"\ncommand timed out after {timeout_seconds}s").strip()[:limit],
+                "truncated": False,
+                "duration_ms": int((_time.time() - started) * 1000),
+                "cwd": os.getcwd(),
+                "timed_out": True,
+            }
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "command": command,
+                "exit_code": 1,
+                "stdout": "",
+                "stderr": f"{type(exc).__name__}: {exc}",
+                "truncated": False,
+                "duration_ms": int((_time.time() - started) * 1000),
+                "cwd": os.getcwd(),
+                "timed_out": False,
+            }
 
     def restart_service(self) -> Dict[str, Any]:
         return {"restarted": False, "reason": "platform does not expose service control"}

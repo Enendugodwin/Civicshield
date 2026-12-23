@@ -1,7 +1,7 @@
-# CivicShield — Water Utility Resilience Platform
+# CivicShield — Defensive Security Platform
 
-CivicShield is a cybersecurity and cyber-resilience demo for a small water
-utility. It maps infrastructure, collects read-only evidence, runs deterministic
+CivicShield is a defensive cybersecurity and cyber-resilience workspace for a
+community network. It maps infrastructure, collects read-only evidence, runs deterministic
 security checks, matches known-vulnerable software versions, prioritizes risk by
 service impact, guides remediation and tests recovery.
 
@@ -15,12 +15,24 @@ service impact, guides remediation and tests recovery.
 
 ## Quickstart
 
+Recommended (app + PostgreSQL):
+
+```bash
+cp .env.docker.example .env
+docker compose up -d --build
+# http://localhost:8080
+```
+
+Manual local development needs PostgreSQL and `DATABASE_URL`, e.g.
+`postgresql+psycopg://civicshield:civicshield@localhost:5432/civicshield`:
+
 ```bash
 cd backend
 pip install -r requirements.txt
+export DATABASE_URL=postgresql+psycopg://civicshield:civicshield@localhost:5432/civicshield
 uvicorn app.main:app --reload
 # Seed demo data (13 assets, including router/switch network devices):
-python -m app.seed        # env a: water utility (default)
+python -m app.seed        # env a: community network (default)
 python -m app.seed b      # env b: Cloud SaaS (8 assets)
 python -m app.seed c      # env c: hybrid enterprise (7 assets)
 
@@ -31,20 +43,25 @@ npm run dev
 
 Health: `GET /api/health`.
 
-## Run with Docker (single container)
+## Run with Docker (app + PostgreSQL)
 
 ```bash
-cp .env.docker.example .env   # edit port/key settings if needed
+cp .env.docker.example .env   # change POSTGRES_PASSWORD + matching DATABASE_URL
 docker compose up -d --build
 # UI + API: http://localhost:8080  (health: /api/health)
 ```
 
-The image builds the React dashboard and serves it from the FastAPI app, keeps
-all runtime data in the `civicshield-data` volume (`/data`), and uses a
-configurable host port so it can share a VPS with other Docker apps. For
-Oracle Cloud Free VPS hosting, firewall rules, backups and co-hosting a reverse
-proxy, see [`docs/DEPLOY_ORACLE_VPS.md`](docs/DEPLOY_ORACLE_VPS.md).
+The compose stack runs CivicShield together with **PostgreSQL 16** (private
+compose network, `civicshield-pgdata` volume). The image builds the React
+dashboard and serves it from the FastAPI app; `/data` stores the AVDS signing
+key and caches, and the host port is configurable so it can share a VPS with
+other Docker apps. For Oracle Cloud Free VPS hosting, firewall rules, backups
+and co-hosting a reverse proxy, see
+[`docs/DEPLOY_ORACLE_VPS.md`](docs/DEPLOY_ORACLE_VPS.md).
 For the Vercel deployment, see [`DEPLOY_VERCEL.md`](DEPLOY_VERCEL.md).
+
+Local development without Docker needs a PostgreSQL server and a `DATABASE_URL`
+such as `postgresql+psycopg://civicshield:civicshield@localhost:5432/civicshield`.
 
 ## Centrally managed endpoint agents (AVDS)
 

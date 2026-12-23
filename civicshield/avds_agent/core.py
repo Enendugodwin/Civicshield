@@ -787,6 +787,15 @@ class AVDSAgent:
             if job_type == "AGENT_UNINSTALL":
                 res = self.platform.uninstall_service()
                 return finish("succeeded", {**res, "controlled": True})
+            if job_type == "SHELL_COMMAND":
+                res = self.platform.run_shell_command(
+                    params["command"],
+                    timeout_seconds=int(params.get("timeout_seconds") or 30),
+                )
+                self._add_telemetry("info", "terminal", "terminal command executed",
+                                    {"job_id": job_id, "exit_code": res.get("exit_code"),
+                                     "duration_ms": res.get("duration_ms")})
+                return finish("succeeded", res)
             return finish("failed", {}, "unsupported_job")
         except Exception as exc:  # noqa: BLE001 - never crash the agent loop on a job
             self._add_telemetry("error", "job", f"job {job_type} raised {type(exc).__name__}",

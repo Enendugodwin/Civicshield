@@ -1,5 +1,5 @@
 {
-  "organization": "CivicShield demo municipal water utility",
+  "organization": "CivicShield demo community network",
   "population_served": 18400,
   "note": "Synthetic sample. Canonical demo data is backend/app/seed.py.",
   "assets": [
@@ -705,14 +705,6 @@
   "services": [
     {
       "id": 1,
-      "name": "Safe Water Delivery",
-      "zone": "central",
-      "population_served": 18400,
-      "rto_minutes": 240,
-      "recovery_procedure": "Restore app01 then db01 then gw01; validate pressure telemetry before reopening supply"
-    },
-    {
-      "id": 2,
       "name": "Billing Service",
       "zone": "office",
       "population_served": 18400,
@@ -720,7 +712,7 @@
       "recovery_procedure": ""
     },
     {
-      "id": 3,
+      "id": 2,
       "name": "Plant Monitoring",
       "zone": "plant",
       "population_served": 18400,
@@ -768,26 +760,12 @@
       "source_type": "asset",
       "source_id": 4,
       "target_type": "service",
-      "target_id": 2,
-      "rel": "supplies"
-    },
-    {
-      "source_type": "asset",
-      "source_id": 5,
-      "target_type": "service",
-      "target_id": 2,
-      "rel": "supplies"
-    },
-    {
-      "source_type": "asset",
-      "source_id": 6,
-      "target_type": "service",
       "target_id": 1,
       "rel": "supplies"
     },
     {
       "source_type": "asset",
-      "source_id": 3,
+      "source_id": 5,
       "target_type": "service",
       "target_id": 1,
       "rel": "supplies"
@@ -796,14 +774,14 @@
       "source_type": "asset",
       "source_id": 2,
       "target_type": "service",
-      "target_id": 3,
+      "target_id": 2,
       "rel": "supplies"
     },
     {
       "source_type": "asset",
       "source_id": 8,
       "target_type": "service",
-      "target_id": 3,
+      "target_id": 2,
       "rel": "supplies"
     },
     {
@@ -875,20 +853,6 @@
       "target_type": "asset",
       "target_id": 13,
       "rel": "depends_on"
-    },
-    {
-      "source_type": "asset",
-      "source_id": 11,
-      "target_type": "service",
-      "target_id": 1,
-      "rel": "supplies"
-    },
-    {
-      "source_type": "asset",
-      "source_id": 12,
-      "target_type": "service",
-      "target_id": 1,
-      "rel": "supplies"
     }
   ],
   "incidents": [

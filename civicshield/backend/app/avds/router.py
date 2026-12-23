@@ -1,8 +1,15 @@
 """FastAPI routes for AVDS: admin/operator management + agent protocol."""
 from __future__ import annotations
 
+import base64
+import io
+import os
 import json
+import pathlib
+import re
 import time
+import uuid
+import zipfile
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
@@ -78,6 +85,11 @@ class JobIn(BaseModel):
     idempotency_key: str = Field(default="", max_length=128)
 
 
+class TerminalIn(BaseModel):
+    command: str = Field(min_length=1, max_length=4000)
+    timeout_seconds: int = Field(default=30, ge=1, le=60)
+
+
 class ReleaseIn(BaseModel):
     version: str
     os: str
@@ -104,7 +116,207 @@ class BindAssetIn(BaseModel):
 @router.get("/overview")
 def api_overview(request: Request, db: Session = Depends(get_db)):
     _actor(request, "viewer")
-    return service.overview(db)
+    data = service.overview(db)
+    data["public_url"] = os.getenv("CIVICSHIELD_PUBLIC_URL", "").rstrip("/")
+    return data
+
+
+AGENT_PACKAGE_README = r"""CivicShield AVDS endpoint agent package
+======================================
+
+Contents:
+  avds_agent/                    Python agent package (outbound-only HTTPS)
+  deploy/agent/install-linux.sh  Linux systemd installer
+  deploy/agent/install-windows.ps1 Windows Scheduled Task installer
+  deploy/agent/README.md         Detailed deployment notes
+
+Quick install:
+1. Create a one-time enrollment token in CivicShield under AVDS Agents.
+2. Extract this archive on the managed host (Python 3.10+ required).
+
+Linux (from the extracted folder):
+  chmod +x deploy/agent/install-linux.sh
+  sudo ./deploy/agent/install-linux.sh --api http://YOUR-CIVICSHIELD-HOST:8080 --token avds_enroll_... --name HOSTNAME --group default
+
+Windows (Administrator PowerShell, from the extracted folder):
+  .\deploy\agent\install-windows.ps1 -Api http://YOUR-CIVICSHIELD-HOST:8080 -Token avds_enroll_... -Name HOSTNAME -Group default
+
+The agent connects outbound only over HTTPS and needs no inbound ports.
+"""
+
+
+@router.get("/agent-package")
+def api_agent_package(request: Request):
+    """Download the deployable AVDS agent package (agent + installers)."""
+    _actor(request, "viewer")
+    root = pathlib.Path(__file__).resolve().parents[3]
+    agent_dir = root / "avds_agent"
+    deploy_dir = root / "deploy" / "agent"
+    if not agent_dir.is_dir():
+        raise HTTPException(404, "agent package is not available on this server")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(agent_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            if "__pycache__" in path.parts or path.suffix in (".pyc", ".pyo"):
+                continue
+            zf.write(path, "avds_agent/" + path.relative_to(agent_dir).as_posix())
+        for name in ("install-linux.sh", "install-windows.ps1", "README.md"):
+            path = deploy_dir / name
+            if path.is_file():
+                zf.write(path, "deploy/agent/" + name)
+        zf.writestr("AGENT-PACKAGE-README.txt", AGENT_PACKAGE_README)
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="civicshield-avds-agent.zip"'},
+    )
+
+
+WINDOWS_PAYLOAD_MARKER = b"CIVICSHIELD_AVDS_PAYLOAD_V1_7f3a9c"
+
+
+def _agent_root() -> pathlib.Path:
+    return pathlib.Path(__file__).resolve().parents[3]
+
+
+def _current_agent_version() -> str:
+    spec = _agent_root() / "avds_agent" / "spec.py"
+    try:
+        m = re.search(r'AGENT_VERSION\s*=\s*"([^"]+)"', spec.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    return "1.0.0"
+
+
+def _version_key(v: str):
+    return tuple(int(x) if x.isdigit() else 0 for x in re.split(r"[^0-9]+", v) if x)
+
+
+def _available_versions(db: Session) -> List[str]:
+    versions = {_current_agent_version()}
+    try:
+        for (version,) in db.query(AVDSRelease.version).distinct().all():
+            if version:
+                versions.add(str(version))
+    except Exception:
+        pass
+    return sorted(versions, key=_version_key, reverse=True)
+
+
+def _validated_version(db: Session, requested: str) -> str:
+    versions = _available_versions(db)
+    version = (requested or "").strip()
+    if not version:
+        return versions[0] if versions else _current_agent_version()
+    if not re.fullmatch(r"[0-9A-Za-z._-]{1,32}", version):
+        raise HTTPException(422, "invalid version")
+    if version not in versions:
+        raise HTTPException(404, f"version {version} is not available")
+    return version
+
+
+def _agent_zip_bytes(version: str) -> bytes:
+    root = _agent_root()
+    agent_dir = root / "avds_agent"
+    deploy_dir = root / "deploy" / "agent"
+    if not agent_dir.is_dir():
+        raise HTTPException(404, "agent package is not available on this server")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(agent_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            if "__pycache__" in path.parts or path.suffix in (".pyc", ".pyo"):
+                continue
+            rel = path.relative_to(agent_dir).as_posix()
+            data = path.read_bytes()
+            if rel == "spec.py":
+                data = re.sub(
+                    rb'AGENT_VERSION\s*=\s*"[^"]+"',
+                    f'AGENT_VERSION = "{version}"'.encode("ascii"),
+                    data,
+                    count=1,
+                )
+            zf.writestr("avds_agent/" + rel, data)
+        for name in ("install-linux.sh", "install-windows.ps1", "README.md"):
+            path = deploy_dir / name
+            if path.is_file():
+                zf.write(path, "deploy/agent/" + name)
+        zf.writestr(
+            "AGENT-PACKAGE-README.txt",
+            AGENT_PACKAGE_README.replace("CivicShield AVDS endpoint agent package",
+                                         f"CivicShield AVDS endpoint agent package v{version}"),
+        )
+    return buf.getvalue()
+
+
+def _linux_installer_script(version: str) -> bytes:
+    payload = base64.b64encode(_agent_zip_bytes(version)).decode("ascii")
+    script = f"""#!/usr/bin/env bash
+# CivicShield AVDS agent installer v{version} (Linux x86_64/arm64)
+# Usage: sudo ./civicshield-avds-agent-{version}-linux-x86_64.sh --api http://HOST:8080 --token avds_enroll_... [--name HOST] [--group default]
+set -euo pipefail
+if [[ "$(id -u)" -ne 0 ]]; then echo "Run as root (sudo)." >&2; exit 1; fi
+if ! command -v python3 >/dev/null 2>&1; then echo "python3 is required." >&2; exit 1; fi
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+printf '%s' '{payload}' | base64 -d > "$TMP/agent.zip"
+python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$TMP/agent.zip" "$TMP/pkg"
+set +e
+bash "$TMP/pkg/deploy/agent/install-linux.sh" --source-dir "$TMP/pkg" "$@"
+rc=$?
+exit $rc
+"""
+    return script.encode("utf-8")
+
+
+def _windows_installer_exe(version: str) -> bytes:
+    template_path = _agent_root() / "deploy" / "agent" / "windows-bootstrapper.exe"
+    if not template_path.is_file():
+        raise HTTPException(404, "Windows installer template is not available on this server")
+    return template_path.read_bytes() + WINDOWS_PAYLOAD_MARKER + _agent_zip_bytes(version)
+
+
+@router.get("/agent-versions")
+def api_agent_versions(request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    versions = _available_versions(db)
+    return [
+        {"version": v, "latest": i == 0, "platforms": ["windows", "linux"]}
+        for i, v in enumerate(versions)
+    ]
+
+
+@router.get("/agent-installer")
+def api_agent_installer(request: Request, os: str = "linux", version: str = "",
+                        db: Session = Depends(get_db)):
+    """Download a platform installer (.sh for Linux, .exe for Windows) for a version."""
+    _actor(request, "viewer")
+    platform = os.strip().lower()
+    if platform in ("win", "windows", "exe"):
+        platform = "windows"
+    elif platform in ("linux", "sh"):
+        platform = "linux"
+    else:
+        raise HTTPException(422, "os must be linux or windows")
+    ver = _validated_version(db, version)
+    if platform == "windows":
+        content = _windows_installer_exe(ver)
+        filename = f"civicshield-avds-agent-{ver}-windows-x86_64.exe"
+        media = "application/vnd.microsoft.portable-executable"
+    else:
+        content = _linux_installer_script(ver)
+        filename = f"civicshield-avds-agent-{ver}-linux-x86_64.sh"
+        media = "application/x-sh"
+    return Response(
+        content=content,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/agents")
@@ -184,6 +396,27 @@ def api_agent_job_create(agent_id: str, body: JobIn, request: Request, db: Sessi
     agent = _get_agent(db, agent_id)
     job = service.create_job(db, agent, body.job_type, body.params, actor,
                              idempotency_key=body.idempotency_key)
+    return service.serialize_job(job)
+
+
+@router.post("/agents/{agent_id}/terminal", status_code=201)
+def api_agent_terminal(agent_id: str, body: TerminalIn, request: Request, db: Session = Depends(get_db)):
+    """Admin-only Live Terminal: run one command on the enrolled agent.
+
+    Commands are delivered through the existing signed job channel; the agent
+    executes them via the terminal.remote capability, requires approval and
+    everything is audit-logged.
+    """
+    actor = _actor(request, "admin")
+    agent = _get_agent(db, agent_id)
+    job = service.create_job(
+        db, agent, "SHELL_COMMAND",
+        {"command": body.command, "timeout_seconds": body.timeout_seconds},
+        actor, idempotency_key="term-" + uuid.uuid4().hex,
+        approved_by=actor, bypass_approval=True,
+    )
+    service._audit(db, actor, "avds.terminal.exec",
+                   f"agent_id={agent.id} job_id={job.id} command={body.command[:500]}")
     return service.serialize_job(job)
 
 

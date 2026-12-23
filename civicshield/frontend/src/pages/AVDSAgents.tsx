@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowUpCircle, Ban, Check, KeyRound, Pause, Play, Plus, RefreshCw, RotateCcw,
-  ScrollText, ShieldAlert, Trash2, Upload, X,
+  ArrowUpCircle, Ban, Check, Download, KeyRound, Maximize2, Minimize2, Pause, Play, Plus, RefreshCw, RotateCcw,
+  ScrollText, ShieldAlert, Terminal, Trash2, Upload, X,
 } from 'lucide-react';
 import { api } from '../api';
-import { Err, Page } from '../components/ui';
+import { Err, Page, download } from '../components/ui';
 
 const TONE: Record<string, string> = {
   online: '#22c55e', offline: '#94a3b8', revoked: '#ef4444', uninstalled: '#64748b',
@@ -66,9 +66,17 @@ export default function AVDSAgents() {
   const [tokGroup, setTokGroup] = useState('default');
   const [issued, setIssued] = useState<any>(null);
   const [showEnroll, setShowEnroll] = useState(false);
+  const [termInput, setTermInput] = useState('');
+  const [termBusy, setTermBusy] = useState(false);
+  const [termLines, setTermLines] = useState<{ id: string; command: string; status: 'running' | 'done' | 'error'; stdout?: string; stderr?: string; exitCode?: number; durationMs?: number; error?: string }[]>([]);
+  const [termFull, setTermFull] = useState(false);
+  const termEndRef = useRef<HTMLDivElement | null>(null);
+  const [agentVersions, setAgentVersions] = useState<{ version: string; latest?: boolean }[]>([{ version: '1.0.0' }]);
+  const [agentVersion, setAgentVersion] = useState('1.0.0');
+  const [agentOs, setAgentOs] = useState<'linux' | 'windows'>('linux');
 
   // config editor
-  const [cfg, setCfg] = useState<any>({ heartbeat_interval_seconds: 30, poll_interval_seconds: 10, log_level: 'info', telemetry_upload: true, enforcement_actions: [] });
+  const [cfg, setCfg] = useState<any>({ heartbeat_interval_seconds: 30, poll_interval_seconds: 3, log_level: 'info', telemetry_upload: true, enforcement_actions: [] });
 
   // jobs
   const [jobType, setJobType] = useState('INVENTORY_REFRESH');
@@ -107,6 +115,22 @@ export default function AVDSAgents() {
   };
 
   useEffect(() => { loadAll(); }, []);
+  useEffect(() => { setTermLines([]); setTermFull(false); }, [selected]);
+  useEffect(() => {
+    if (!termFull) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setTermFull(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [termFull]);
+  useEffect(() => { termEndRef.current?.scrollIntoView({ block: 'nearest' }); }, [termLines]);
+  useEffect(() => {
+    api.get('/api/avds/agent-versions').then((list: any) => {
+      if (Array.isArray(list) && list.length) {
+        setAgentVersions(list);
+        setAgentVersion((cur) => cur || list[0].version);
+      }
+    }).catch(() => {});
+  }, []);
   useEffect(() => {
     if (selected) loadDetail(selected);
   }, [selected]);
@@ -180,6 +204,41 @@ export default function AVDSAgents() {
     idempotency_key: `evidence-${Date.now()}`,
   }), 'Evidence collection job queued — the agent will feed the linked CivicShield asset and run detection.');
 
+  const runTerminalCommand = async () => {
+    const command = termInput.trim();
+    if (!command || termBusy || !selected) return;
+    setErr(''); setNotice('');
+    const entryId = 'term-' + Date.now();
+    setTermLines((lines) => [...lines, { id: entryId, command, status: 'running' }]);
+    setTermInput('');
+    setTermBusy(true);
+    try {
+      const job: any = await api.post(`/api/avds/agents/${selected}/terminal`, { command, timeout_seconds: 30 });
+      let final: any = job;
+      const deadline = Date.now() + 55000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1200));
+        final = await api.get(`/api/avds/jobs/${job.id}`);
+        if (['succeeded', 'failed', 'cancelled', 'rejected'].includes(String(final?.status))) break;
+      }
+      const result = final?.result ?? {};
+      setTermLines((lines) => lines.map((line) => line.id === entryId ? {
+        ...line,
+        status: final?.status === 'succeeded' ? 'done' : 'error',
+        stdout: result.stdout ?? '',
+        stderr: result.stderr ?? '',
+        exitCode: result.exit_code,
+        durationMs: result.duration_ms,
+        error: final?.status === 'succeeded' ? undefined : (final?.error || final?.status || 'no response from agent'),
+      } : line));
+      if (selected) await loadDetail(selected);
+    } catch (e: any) {
+      setTermLines((lines) => lines.map((line) => line.id === entryId ? { ...line, status: 'error', error: String(e?.message ?? e) } : line));
+    } finally {
+      setTermBusy(false);
+    }
+  };
+
   const requestJob = () => act('job', () => api.post(`/api/avds/agents/${selected}/jobs`, {
     job_type: jobType, params: buildJobParams(), idempotency_key: jobIdem.trim(),
   }), 'Job submitted. Sensitive jobs wait for administrator approval.');
@@ -203,7 +262,12 @@ export default function AVDSAgents() {
     return Object.values(overview.module_registry) as any[];
   }, [overview]);
 
-  const apiBase = typeof window !== 'undefined' ? window.location.origin : 'https://your-server';
+  const apiBase = (typeof window !== 'undefined' && window.location.protocol === 'https:')
+    ? window.location.origin
+    : ((overview?.public_url && String(overview.public_url).replace(/\/$/, ''))
+      || (typeof window !== 'undefined' && window.location.hostname === '84.12.76.63'
+        ? 'https://84.12.76.63.sslip.io'
+        : (typeof window !== 'undefined' ? window.location.origin : 'https://your-server')));
   const enrollCmd = issued ? `python -m avds_agent enroll --api ${apiBase} --token ${issued.token} --name ${tokLabel} --group ${tokGroup}` : '';
 
   return (
@@ -242,7 +306,25 @@ export default function AVDSAgents() {
             </div>
             </p>
           </div>
-          <div className="ml-auto flex flex-wrap gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <select className="input w-auto py-1.5 text-[12px]" aria-label="Agent version" value={agentVersion}
+              onChange={(e) => setAgentVersion(e.target.value)}>
+              {agentVersions.map((v) => <option key={v.version} value={v.version}>v{v.version}{v.latest ? ' (latest)' : ''}</option>)}
+            </select>
+            <select className="input w-auto py-1.5 text-[12px]" aria-label="Agent platform" value={agentOs}
+              onChange={(e) => setAgentOs(e.target.value as 'linux' | 'windows')}>
+              <option value="linux">Linux (.sh)</option>
+              <option value="windows">Windows (.exe)</option>
+            </select>
+            <button className="btn-sec" onClick={async () => {
+              setErr('');
+              const ext = agentOs === 'windows' ? 'exe' : 'sh';
+              const filename = `civicshield-avds-agent-${agentVersion}-${agentOs}-x86_64.${ext}`;
+              try { await download(`/api/avds/agent-installer?os=${agentOs}&version=${encodeURIComponent(agentVersion)}`, filename); }
+              catch (e: any) { setErr(String(e?.message ?? e)); }
+            }} disabled={!agentVersion} title="Download the CivicShield AVDS agent installer">
+              <Download size={14} aria-hidden="true" /> Download {agentOs === 'windows' ? '.exe' : '.sh'}
+            </button>
             <button className="btn" onClick={() => setShowEnroll((v) => !v)} aria-expanded={showEnroll}>
               <KeyRound size={14} aria-hidden="true" /> {showEnroll ? 'Close' : 'Enroll new agent'}
             </button>
@@ -487,9 +569,90 @@ export default function AVDSAgents() {
             </div>
           </div>
 
+          {/* Live Terminal */}
+          <div className={termFull
+            ? 'fixed inset-0 z-[85] flex flex-col gap-3 overflow-hidden rounded-none border-0 bg-[#050912] p-4 shadow-none sm:p-6'
+            : 'card grid gap-2'}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Terminal size={14} className="text-accent-soft" aria-hidden="true" />
+              <h3 className="text-[12px] font-semibold text-slate-100">Live Terminal</h3>
+              <span className="text-[10.5px] text-slate-500">Admin-only command execution on {detail.hostname || detail.name} — runs as the agent service account and is audit-logged</span>
+              {(isAdmin && detail.capabilities?.['terminal.remote']?.supported && detail.enabled_modules?.['terminal.remote']) && (
+                <span className="ml-auto flex items-center gap-1.5">
+                  {termLines.length > 0 && (
+                    <button className="btn-sec !py-1" onClick={() => setTermLines([])}>Clear</button>
+                  )}
+                  <button className="btn-sec !py-1" onClick={() => setTermFull((v) => !v)}
+                    aria-label={termFull ? 'Exit full screen' : 'Full screen'} title={termFull ? 'Exit full screen (Esc)' : 'Full screen'}>
+                    {termFull ? <Minimize2 size={13} aria-hidden="true" /> : <Maximize2 size={13} aria-hidden="true" />}
+                    {termFull ? 'Exit full screen' : 'Full screen'}
+                  </button>
+                </span>
+              )}
+            </div>
+            {!isAdmin ? (
+              <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[11.5px] text-amber-200">
+                Administrator role is required to use the Live Terminal.
+              </div>
+            ) : !detail.capabilities?.['terminal.remote']?.supported ? (
+              <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[11.5px] text-amber-200">
+                This agent does not advertise the Live Terminal capability yet. Install the new agent package on the host and restart the agent service.
+              </div>
+            ) : !detail.enabled_modules?.['terminal.remote'] ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[11.5px] text-amber-200">
+                Live Terminal capability is disabled on this agent.
+                <button className="btn ml-auto !py-1" disabled={busy === 'mod-terminal.remote'}
+                  onClick={() => toggleModule('terminal.remote', true)}>Enable Live Terminal</button>
+              </div>
+            ) : (
+              <>
+                <div className={`${termFull ? 'min-h-0 flex-1 max-h-none' : 'max-h-80 min-h-[150px]'} overflow-y-auto rounded-lg border border-line/70 bg-[#050912] p-3 font-mono text-[12px] leading-relaxed`} aria-live="polite">
+                  {termLines.length === 0 && (
+                    <div className="text-slate-600">No commands yet. Try <span className="text-slate-400">hostname</span>, <span className="text-slate-400">whoami</span> or <span className="text-slate-400">uname -a</span>.</div>
+                  )}
+                  {termLines.map((line) => (
+                    <div key={line.id} className="mb-2 last:mb-0">
+                      <div className="flex items-start gap-2">
+                        <span className="text-teal-300">$</span>
+                        <span className="break-all text-slate-100">{line.command}</span>
+                      </div>
+                      {line.status === 'running' ? (
+                        <div className="pl-4 text-slate-500">running on agent…</div>
+                      ) : (
+                        <>
+                          {line.stdout && <pre className="m-0 whitespace-pre-wrap break-words pl-4 text-slate-300">{line.stdout}</pre>}
+                          {line.stderr && <pre className="m-0 whitespace-pre-wrap break-words pl-4 text-rose-300">{line.stderr}</pre>}
+                          {line.error && <div className="pl-4 text-rose-300">{line.error}</div>}
+                          {line.exitCode !== undefined && (
+                            <div className="pl-4 text-[10.5px] text-slate-500">
+                              exit {line.exitCode}{line.durationMs != null ? ` · ${line.durationMs}ms` : ''}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ))}
+                  <div ref={termEndRef} />
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[13px] text-teal-300">$</span>
+                  <input className="input min-w-0 flex-1 font-mono text-[12.5px]" value={termInput}
+                    onChange={(e) => setTermInput(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); runTerminalCommand(); } }}
+                    placeholder={termBusy ? 'Waiting for agent response…' : 'Enter command (admin only)'}
+                    aria-label="Live terminal command"
+                    disabled={termBusy || detail.revoked || detail.status === 'uninstalled'} />
+                  <button className="btn" onClick={runTerminalCommand} disabled={termBusy || !termInput.trim() || detail.revoked || detail.status === 'uninstalled'}>
+                    {termBusy ? 'Running…' : 'Run'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
           {/* Jobs */}
           <div className="card grid gap-2">
-            <h3 className="text-[12px] font-semibold text-slate-100">Typed jobs <span className="font-mono text-[10px] text-slate-500">(allowlisted operations only — no remote shell/terminal)</span></h3>
+            <h3 className="text-[12px] font-semibold text-slate-100">Typed jobs <span className="font-mono text-[10px] text-slate-500">(allowlisted operations only — use Live Terminal for shell commands)</span></h3>
             <div className="flex flex-wrap items-end gap-2">
               <label className="grid gap-1 text-[11px] text-slate-500">Job type
                 <select className="input sm:max-w-[230px]" value={jobType} onChange={(e) => setJobType(e.target.value)}>

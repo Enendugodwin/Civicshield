@@ -80,6 +80,19 @@ class SimulatedPlatform(BasePlatform):
         })
         return ev
 
+    def run_shell_command(self, command: str, timeout_seconds: int = 30) -> Dict[str, Any]:
+        return {
+            "command": command,
+            "exit_code": 0,
+            "stdout": "[simulated platform] command acknowledged; no host command executed.\n",
+            "stderr": "",
+            "truncated": False,
+            "duration_ms": 1,
+            "cwd": "/simulated",
+            "timed_out": False,
+            "simulated": True,
+        }
+
     def restart_service(self) -> Dict[str, Any]:
         self.restarts += 1
         return {"restarted": True, "mode": "simulated-restart", "restarts": self.restarts}

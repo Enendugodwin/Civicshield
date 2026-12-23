@@ -34,6 +34,8 @@ class Asset(Base):
     name = Column(String, nullable=False)
     kind = Column(String, nullable=False)
     hostname = Column(String, default="")
+    ip_address = Column(String, default="")
+    mac_address = Column(String, default="")
     owner = Column(String, default="")
     os_name = Column(String, default="")
     environment = Column(String, default="production")
@@ -415,3 +417,16 @@ class AITask(Base):
     created_at = Column(Float, default=_ts)
     started_at = Column(Float, default=0.0)
     completed_at = Column(Float, default=0.0)
+
+
+class AuthSession(Base):
+    """Server-side session record backing a signed bearer token (revocable)."""
+    __tablename__ = "auth_sessions"
+    id = Column(Integer, primary_key=True)
+    jti = Column(String, unique=True, index=True, default="")
+    username = Column(String, index=True, default="")
+    role = Column(String, default="viewer")
+    created_at = Column(Float, default=_ts)
+    expires_at = Column(Float, default=0.0)
+    revoked = Column(Integer, default=0)
+    last_seen = Column(Float, default=0.0)

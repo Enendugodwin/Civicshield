@@ -1,6 +1,6 @@
 """Deterministic seed: 13 assets, 3 services, incidents and evidence fixtures.
 
-The data represents a small municipal water utility (about 18,400 residents)
+The data represents a small community network (about 18,400 residents)
 with an edge router, firewall, core/plant switches, servers, workstations and a
 single external billing dependency.
 """
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import time
+
+from sqlalchemy import text as _sql_text
 
 from app.database import Base, SessionLocal, engine
 from app.models.models import (
@@ -162,9 +164,8 @@ def _prepared_assets() -> list[dict]:
 
 
 SERVICES = [
-    {"id": 1, "name": "Safe Water Delivery", "zone": "central", "population_served": 18400, "rto_minutes": 240, "recovery_procedure": "Restore app01 then db01 then gw01; validate pressure telemetry before reopening supply"},
-    {"id": 2, "name": "Billing Service", "zone": "office", "population_served": 18400, "rto_minutes": 480, "recovery_procedure": ""},
-    {"id": 3, "name": "Plant Monitoring", "zone": "plant", "population_served": 18400, "rto_minutes": 120, "recovery_procedure": "Restart wmon01 sensor feed and verify plant telemetry in the operations console"},
+    {"id": 1, "name": "Billing Service", "zone": "office", "population_served": 18400, "rto_minutes": 480, "recovery_procedure": ""},
+    {"id": 2, "name": "Plant Monitoring", "zone": "plant", "population_served": 18400, "rto_minutes": 120, "recovery_procedure": "Restart wmon01 sensor feed and verify plant telemetry in the operations console"},
 ]
 
 RELATIONSHIPS = [
@@ -173,12 +174,10 @@ RELATIONSHIPS = [
     {"source_type": "asset", "source_id": 5, "target_type": "asset", "target_id": 7, "rel": "backed_by"},
     {"source_type": "asset", "source_id": 1, "target_type": "asset", "target_id": 3, "rel": "authenticates_via"},
     {"source_type": "asset", "source_id": 2, "target_type": "asset", "target_id": 3, "rel": "authenticates_via"},
-    {"source_type": "asset", "source_id": 4, "target_type": "service", "target_id": 2, "rel": "supplies"},
-    {"source_type": "asset", "source_id": 5, "target_type": "service", "target_id": 2, "rel": "supplies"},
-    {"source_type": "asset", "source_id": 6, "target_type": "service", "target_id": 1, "rel": "supplies"},
-    {"source_type": "asset", "source_id": 3, "target_type": "service", "target_id": 1, "rel": "supplies"},
-    {"source_type": "asset", "source_id": 2, "target_type": "service", "target_id": 3, "rel": "supplies"},
-    {"source_type": "asset", "source_id": 8, "target_type": "service", "target_id": 3, "rel": "supplies"},
+    {"source_type": "asset", "source_id": 4, "target_type": "service", "target_id": 1, "rel": "supplies"},
+    {"source_type": "asset", "source_id": 5, "target_type": "service", "target_id": 1, "rel": "supplies"},
+    {"source_type": "asset", "source_id": 2, "target_type": "service", "target_id": 2, "rel": "supplies"},
+    {"source_type": "asset", "source_id": 8, "target_type": "service", "target_id": 2, "rel": "supplies"},
     # Network topology: router -> firewall -> core switch -> plant switch.
     {"source_type": "asset", "source_id": 12, "target_type": "asset", "target_id": 6, "rel": "depends_on"},
     {"source_type": "asset", "source_id": 11, "target_type": "asset", "target_id": 12, "rel": "depends_on"},
@@ -210,8 +209,6 @@ NETWORK_TOPOLOGY = [
     ("log01", "sw-core01", "depends_on"),
     ("ops-ws01", "sw-plant01", "depends_on"),
     ("wmon01", "sw-plant01", "depends_on"),
-    ("sw-core01", "service:1", "supplies"),
-    ("rtr-edge01", "service:1", "supplies"),
 ]
 
 
@@ -428,6 +425,21 @@ def ensure_realistic_data() -> dict:
         db.close()
 
 
+def _reset_postgres_sequences(db) -> None:
+    """Seeds insert explicit ids for assets/services; realign PostgreSQL sequences."""
+    try:
+        bind = db.get_bind()
+        if bind is None or bind.dialect.name != "postgresql":
+            return
+        for table in ("assets", "services"):
+            db.execute(_sql_text(
+                f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                f"COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)"))
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 def _insert_estate(db, assets, services, relationships, backup_records,
                  incidents, indicators) -> dict:
     """Wipe estate tables and insert one estate spec. Shared by all envs."""
@@ -468,7 +480,7 @@ ENV_IDS = ("a", "b", "c")
 
 
 def seed(env: str = "a") -> dict:
-    """Seed the demo estate. env a = water utility (default, unchanged);
+    """Seed the demo estate. env a = community network (default);
     b = Cloud SaaS; c = Hybrid Enterprise. All estates are fictional."""
     env = (env or "a").lower()
     if env not in ENV_IDS:
@@ -494,6 +506,7 @@ def seed(env: str = "a") -> dict:
                 estate["relationships"], estate["backup_records"],
                 estate["incidents"], estate["indicators"])
             out["meta"] = seed_envs.ENVS[env]["meta"]
+        _reset_postgres_sequences(db)
         from app import governance as _gov
         _gov.set_setting(db, "demo.env", env, "seed")
         out["env"] = env

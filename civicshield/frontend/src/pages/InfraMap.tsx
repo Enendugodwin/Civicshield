@@ -5,19 +5,19 @@ import { Plus, Router, Network, ShieldCheck, Upload } from 'lucide-react';
 import { api } from '../api';
 import { Err, Loading, Page } from '../components/ui';
 
-const CRIT = '#ef4444';
-const LINE = '#26344D';
+const CRIT = '#f43f5e';
+const LINE = '#1e2c43';
 const KIND_COLOR: Record<string, string> = {
-  router: '#38BDF8',
-  switch: '#34D399',
-  firewall: '#F59E0B',
-  server: '#A78BFA',
-  database: '#60A5FA',
-  directory: '#F472B6',
-  monitoring: '#2DD4BF',
-  backup: '#FBBF24',
-  workstation: '#94A3B8',
-  external: '#64748B',
+  router: '#38bdf8',
+  switch: '#2dd4bf',
+  firewall: '#fb923c',
+  server: '#a78bfa',
+  database: '#60a5fa',
+  directory: '#f472b6',
+  monitoring: '#22d3ee',
+  backup: '#facc15',
+  workstation: '#94a3b8',
+  external: '#64748b',
 };
 const KIND_ORDER = Object.keys(KIND_COLOR);
 const ZONE_ORDER = ['edge', 'core', 'plant', 'office', 'external'];
@@ -27,11 +27,11 @@ const zoneRank = (z: string) => {
 };
 
 const REL_COLOR: Record<string, string> = {
-  depends_on: '#34D399',
-  backed_by: '#FBBF24',
-  authenticates_via: '#C084FC',
-  supplies: '#60A5FA',
-  failover: '#2DD4BF',
+  depends_on: '#2dd4bf',
+  backed_by: '#facc15',
+  authenticates_via: '#c084fc',
+  supplies: '#60a5fa',
+  failover: '#22d3ee',
 };
 
 export default function InfraMap() {
@@ -80,29 +80,29 @@ export default function InfraMap() {
           const border = (x.criticality === 'critical' || x.status !== 'operational') ? CRIT : accent + '99';
           return {
             id: `a-${x.id}`,
-            position: { x: (i % perRow) * 235, y: Math.floor(i / perRow) * 132 },
+            position: { x: (i % perRow) * 250, y: Math.floor(i / perRow) * 148 },
             data: {
               label: (
                 <div className="text-left leading-tight">
-                  <div className="text-[9px] uppercase tracking-[0.08em]" style={{ color: accent }}>{x.kind}</div>
-                  <div className="font-mono text-[11px] text-slate-100">{x.hostname || x.name || x.id}</div>
-                  <div className="text-[9px] text-slate-500">{x.zone} · {x.criticality}</div>
+                  <div className="text-[10px] font-medium uppercase tracking-[0.08em]" style={{ color: accent }}>{x.kind}</div>
+                  <div className="font-mono text-[13px] font-semibold text-slate-100">{x.hostname || x.name || x.id}</div>
+                  <div className="text-[10.5px] text-slate-400">{x.zone} · {x.criticality}</div>
                 </div>
               ),
             },
             style: {
               border: `${x.criticality === 'critical' ? 2 : 1}px solid ${border}`,
-              borderRadius: 7, padding: '7px 9px', background: '#192134', color: '#e2e8f0',
-              width: 180, boxShadow: '0 1px 0 rgba(255,255,255,0.03)',
+              borderRadius: 8, padding: '8px 10px', background: '#0e1627', color: '#e2e8f0',
+              width: 200, boxShadow: '0 1px 0 rgba(255,255,255,0.03)',
             },
           };
         });
 
-        const baseY = Math.ceil(ordered.length / perRow) * 132 + 70;
+        const baseY = Math.ceil(ordered.length / perRow) * 148 + 64;
         const svcNodes = nextServices.map((x: any, i: number) => ({
-          id: `s-${x.id}`, position: { x: (i % perRow) * 235, y: baseY },
+          id: `s-${x.id}`, position: { x: (i % perRow) * 250, y: baseY },
           data: { label: `${x.name} · essential service` },
-          style: { border: '1px dashed #34D399', borderRadius: 7, padding: '7px 9px', background: '#13251f', color: '#d1fae5', fontSize: 11 },
+          style: { border: '1px dashed #2dd4bf', borderRadius: 8, padding: '8px 10px', background: '#0b2424', color: '#ccfbf1', fontSize: 12.5, width: 200 },
         }));
 
         const known = new Set([...assetNodes, ...svcNodes].map((n: any) => n.id));
@@ -114,8 +114,8 @@ export default function InfraMap() {
             label: e.rel ?? '',
             animated: ['backed_by', 'depends_on'].includes(e.rel),
             style: { stroke: REL_COLOR[e.rel] ?? '#34D399', strokeWidth: 1.4 },
-            labelStyle: { fill: '#94A3B8', fontSize: 9 },
-            labelBgStyle: { fill: '#192134', fillOpacity: 0.9 },
+            labelStyle: { fill: '#CBD5E1', fontSize: 11 },
+            labelBgStyle: { fill: '#0e1627', fillOpacity: 0.92 },
           }))
           .filter((e: any) => known.has(e.source) && known.has(e.target));
 
@@ -254,7 +254,7 @@ export default function InfraMap() {
       {showAdd && (
         <div className="card grid gap-2">
           <div>
-            <h2 className="text-[13px]">Add a device to the map</h2>
+            <h2 className="text-[14px]">Add a device to the map</h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
               Registers an asset in the inventory and draws it on the map. Use the relationship picker below to record its uplink or dependency.
             </p>
@@ -309,9 +309,9 @@ export default function InfraMap() {
       {showSvc && (
         <div className="card grid gap-2">
           <div>
-            <h2 className="text-[13px]">Add an essential service to the map</h2>
+            <h2 className="text-[14px]">Add an essential service to the map</h2>
             <p className="mt-0.5 text-[11px] text-slate-500">
-              Registers a service area (water delivery zone, billing, clinic feeder) and draws it as a dashed node. Use the relationship picker below to record which assets it depends on.
+              Registers an essential service (for example billing, monitoring or shared network) and draws it as a dashed node. Use the relationship picker below to record which assets it depends on.
             </p>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -421,7 +421,7 @@ export default function InfraMap() {
             </div>
           </div>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-3 text-[10px] text-slate-500">
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[11.5px] text-slate-400">
           {Object.entries(KIND_COLOR).map(([kind, color]) => (
             <span key={kind} className="inline-flex items-center gap-1">
               <span className="h-2 w-2 rounded-sm" style={{ background: color }} aria-hidden="true" />
@@ -433,7 +433,7 @@ export default function InfraMap() {
 
       {loading ? <Loading msg="Loading graph" /> : (
         <div className="card rf-dark p-0 overflow-hidden" style={{ height: '62vh', minHeight: 380 }}>
-          <ReactFlow nodes={nodes} edges={edges} fitView><Background color={LINE} gap={20} /><Controls /><MiniMap /></ReactFlow>
+          <ReactFlow nodes={nodes} edges={edges} fitView minZoom={0.2} maxZoom={1.8}><Background color={LINE} gap={22} /><Controls showInteractive={false} /><MiniMap pannable zoomable nodeStrokeWidth={2} nodeColor={(n: any) => (String(n.id).startsWith('s-') ? '#34D399' : '#60A5FA')} nodeStrokeColor={(n: any) => (n.style?.borderColor as string) ?? '#94A3B8'} maskColor="rgba(6, 10, 16, 0.62)" style={{ width: 168, height: 112, background: '#070c16' }} /></ReactFlow>
         </div>
       )}
 

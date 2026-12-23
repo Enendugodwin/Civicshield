@@ -6,7 +6,7 @@ infrastructure, prioritize weaknesses, and prove recovery readiness.
 0:25–0:55 Infrastructure visibility. Open `/` (Overview): KPIs, assessment
 outcomes, service readiness. Open Infrastructure Map: real assets and
 dependency edges from the database, not a static diagram. Switch the demo
-environment in Settings → Demo data (A water utility, B Cloud SaaS,
+environment in Settings → Demo data (A community network, B Cloud SaaS,
 C hybrid enterprise) to show the same workflow on a different estate.
 
 0:55–1:30 Investigate risk. Open Findings & Risk: evidence-backed findings
@@ -41,4 +41,4 @@ Checklist: `cd civicshield/backend; ..\.venv\Scripts\python.exe -m uvicorn
 app.main:app --port 8000`; `cd civicshield/frontend; npm run dev -- --port
 5173 --strictPort`; POST `/api/demo/reset` (`{"env": "a"}`) then POST
 `/api/assessments/run`; screen recorder ready. AI key optional.
-Set `CIVICSHIELD_AI_PROVIDER=muse_spark` + `META_API_KEY` for live answers.
+Set `CIVICSHIELD_AI_PROVIDER=deepseek` + `DEEPSEEK_API_KEY` for live answers.

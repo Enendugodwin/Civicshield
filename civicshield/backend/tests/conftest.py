@@ -7,9 +7,16 @@
 - Force the offline mock AI provider so tests never read a developer's local
   backend/.env, call the live model, or block on network timeouts (the live
   path is covered with injected http_post fakes in test_ai_mock.py).
+- Unit tests run against an explicit SQLite URL; the application itself
+  defaults to PostgreSQL (DATABASE_URL=postgresql+psycopg://...).
 """
 import os
 
 os.environ.setdefault("CIVICSHIELD_NO_THREADS", "1")
 os.environ["CIVICSHIELD_AI_PROVIDER"] = "mock"
 os.environ.pop("META_API_KEY", None)
+os.environ.pop("DEEPSEEK_API_KEY", None)
+os.environ.pop("OPENCODE_GO_API_KEY", None)
+os.environ["DATABASE_URL"] = os.environ.get(
+    "CIVICSHIELD_TEST_DATABASE_URL", "sqlite:///./civicshield-test.db")
+os.environ.setdefault("CIVICSHIELD_AUTH_MODE", "demo")

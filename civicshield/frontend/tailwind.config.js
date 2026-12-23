@@ -16,15 +16,15 @@ export default {
         line: 'rgb(var(--rgb-line) / <alpha-value>)',
         primary: 'rgb(var(--rgb-primary) / <alpha-value>)',
         accent: {
-          DEFAULT: '#059669',
+          DEFAULT: '#2DD4BF',
           soft: 'rgb(var(--rgb-accent-soft) / <alpha-value>)',
-          dim: '#065F46',
+          dim: '#0F766E',
         },
       },
       fontFamily: {
-        sans: ['"Fira Sans"', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
-        mono: ['"Fira Code"', 'ui-monospace', 'SFMono-Regular', 'Consolas', 'monospace'],
-        display: ['"Fira Code"', 'ui-monospace', 'SFMono-Regular', 'Consolas', 'monospace'],
+        sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Consolas', 'monospace'],
+        display: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'Roboto', 'sans-serif'],
       },
       boxShadow: {
         panel: '0 1px 2px rgba(0,0,0,0.28)',

@@ -10,6 +10,9 @@ class AssetOut(BaseModel):
     zone: str
     status: str
     hostname: str = ""
+    ip_address: str = ""
+    mac_address: str = ""
+    os_name: str = ""
     owner: str = ""
     criticality: str = "low"
 

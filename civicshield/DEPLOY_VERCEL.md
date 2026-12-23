@@ -29,15 +29,16 @@ and the built Vite frontend serves every other path (with SPA fallback to
 3. Framework Preset resolves from `pyproject.toml`; Python 3.12 from
    `.python-version`. No build/output overrides needed.
 4. Environment variables (optional, all have working defaults):
-   - `DATABASE_URL` — leave unset for ephemeral demo storage, or set to
-     Postgres (e.g. Vercel Postgres / Neon) for durable storage.
-     Format: `postgresql+psycopg://user:pass@host/db`. Needs a
-     Postgres driver: add `psycopg[binary]` to `pyproject.toml`.
+   - `DATABASE_URL` — PostgreSQL connection string for the application
+     database. `psycopg[binary]` is bundled in the dependencies. For example a
+     managed Postgres such as Vercel Postgres / Neon:
+     Format: `postgresql+psycopg://user:pass@host/db`.
    - `CIVICSHIELD_SEED_ENV` — `a` (water utility, default), `b`, or `c`.
    - `CIVICSHIELD_CORS_ORIGINS` — only needed if the UI is ever hosted
      on another domain; same-project needs no CORS.
-   - AI: `CIVICSHIELD_AI_PROVIDER`, `META_API_KEY`, `META_MODEL_ID`
-     (defaults to offline mock; nothing required).
+   - AI: `CIVICSHIELD_AI_PROVIDER=deepseek`, `DEEPSEEK_API_KEY`,
+     `DEEPSEEK_API_BASE_URL`, `DEEPSEEK_MODEL_ID` (defaults to offline mock
+     fallback when no key is set; nothing required).
 5. Deploy. First cold start seeds the DB, so it takes a little longer.
 
 ## Deploy (CLI)

@@ -184,6 +184,8 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--setup-only", action="store_true")
     ap.add_argument("--once", action="store_true")
+    ap.add_argument("--trial", action="store_true",
+                    help="use Free Trial credits on paid-pool VM.Standard.E4.Flex (not Always Free; reclaimed when trial ends)")
     ap.add_argument("--max-rounds", type=int, default=0)
     ap.add_argument("--first-wait", type=int, default=60)
     ap.add_argument("--max-wait", type=int, default=300)
@@ -207,9 +209,16 @@ def main() -> int:
     ensure_security_rules(network, vcn, args.port)
     log(f"network ready subnet={subnet.id}")
 
-    shapes = [("VM.Standard.A1.Flex", {"ocpus": 1, "memory_in_gbs": 6}),
-              ("VM.Standard.E2.1.Micro", None),
-              ("VM.Standard.A1.Flex", {"ocpus": 2, "memory_in_gbs": 12})]
+    if args.trial:
+        log("TRIAL MODE: using Free Trial credits for paid-pool VM.Standard.E3.Flex 1 OCPU / 4 GB "
+            "(NOT Always Free; paid resources are reclaimed when the trial ends unless upgraded)")
+        shapes = [("VM.Standard.E3.Flex", {"ocpus": 1, "memory_in_gbs": 4}),
+                  ("VM.Standard.E5.Flex", {"ocpus": 1, "memory_in_gbs": 4}),
+                  ("VM.Standard.E4.Flex", {"ocpus": 1, "memory_in_gbs": 4})]
+    else:
+        shapes = [("VM.Standard.A1.Flex", {"ocpus": 1, "memory_in_gbs": 6}),
+                  ("VM.Standard.E2.1.Micro", None),
+                  ("VM.Standard.A1.Flex", {"ocpus": 2, "memory_in_gbs": 12})]
     plan = []
     for shape, sc in shapes:
         try:

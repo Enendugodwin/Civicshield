@@ -1,0 +1,5 @@
+# CivicShield reverse proxy with automatic HTTPS (Let's Encrypt).
+84.12.76.63.sslip.io, 84-12-76-63.sslip.io, 84.12.76.63.nip.io, civicshield.84.12.76.63.nip.io {
+	encode zstd gzip
+	reverse_proxy civicshield:8000
+}

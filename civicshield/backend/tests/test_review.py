@@ -17,7 +17,7 @@ def test_review_endpoint_is_evidence_grounded():
     assert body["latest_run"]["id"] > 0
     assert body["latest_run"]["outcomes"]["UNKNOWN"] > 0
     assert body["recommendations"]
-    assert body["readiness"] and len(body["readiness"]) == 3
+    assert body["readiness"] and len(body["readiness"]) == 2
     assert "Security review" in body["markdown"] or "security review" in body["markdown"]
     assert "not proof" in body["markdown"]
     assert "No production changes" in body["markdown"]

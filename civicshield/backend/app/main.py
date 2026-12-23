@@ -11,7 +11,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -60,9 +60,20 @@ Base.metadata.create_all(bind=engine)
 # Lightweight additive migration for existing demo DBs (no-op when current).
 def _ensure_columns():
     if engine.dialect.name != "sqlite":
-        return  # Postgres deployments are migrated via Base.metadata.create_all
+        try:
+            from sqlalchemy import text as _text
+            with engine.begin() as conn:
+                conn.execute(_text("ALTER TABLE assets ADD COLUMN IF NOT EXISTS ip_address TEXT DEFAULT ''"))
+                conn.execute(_text("ALTER TABLE assets ADD COLUMN IF NOT EXISTS mac_address TEXT DEFAULT ''"))
+        except Exception:
+            pass
+        return
     import sqlite3
     with sqlite3.connect(engine.url.database or "./civicshield.db") as conn:
+        acols = {r[1] for r in conn.execute("PRAGMA table_info(assets)").fetchall()}
+        for name, ddl in (("ip_address", "TEXT DEFAULT ''"), ("mac_address", "TEXT DEFAULT ''")):
+            if acols and name not in acols:
+                conn.execute(f"ALTER TABLE assets ADD COLUMN {name} {ddl}")
         cols = {r[1] for r in conn.execute("PRAGMA table_info(findings)").fetchall()}
         for name, ddl in (("workflow", "TEXT DEFAULT 'open'"), ("assignee", "TEXT DEFAULT ''"),
                           ("resolution_reason", "TEXT DEFAULT ''")):
@@ -117,23 +128,24 @@ async def _lifespan(app: FastAPI):
             db.close()
     except Exception:
         pass
-    if os.getenv("CIVICSHIELD_AUTO_SEED", "1").lower() in ("1", "true", "yes"):
-        # Serverless instances start with an empty /tmp database; a fresh
-        # local clone does too. Seed the demo estate only when the DB has
-        # no assets, so existing data is never wiped (seed() deletes).
-        try:
-            db = SessionLocal()
-            try:
-                empty = db.query(Asset).count() == 0
-            finally:
-                db.close()
-            if empty:
-                from app.seed import seed as _seed
-                _seed(os.getenv("CIVICSHIELD_SEED_ENV", "a"))
-        except Exception:
-            pass
+    # The Live Environment never auto-seeds fictional demo data. Only the
+    # isolated Demo Environment tenant is seeded (see app.tenants.ensure_demo_tenant).
+    try:
+        from app import tenants as _tenants
+        _tenants.ensure_demo_tenant()
+    except Exception:
+        pass
     try:
         protector.enable_wal()
+    except Exception:
+        pass
+    try:
+        from app import auth as _auth
+        db = SessionLocal()
+        try:
+            _auth.bootstrap_admin(db)
+        finally:
+            db.close()
     except Exception:
         pass
     try:
@@ -149,7 +161,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", *_CORS_EXTRA],
     allow_methods=["GET", "POST", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "X-Role"],
+    allow_headers=["Authorization", "Content-Type", "X-Role", "X-Tenant"],
 )
 
 try:
@@ -165,6 +177,52 @@ app.include_router(governance_router)
 from app.avds.router import router as avds_router
 app.include_router(avds_router)
 
+try:
+    from app.auth_router import router as auth_router
+    app.include_router(auth_router)
+except Exception:
+    pass
+
+
+@app.middleware("http")
+async def auth_middleware(request: Request, call_next):
+    """Resolve tenant + signed Bearer sessions and enforce local auth on /api/*."""
+    from app import auth as _auth
+    from app import tenants as _tenants
+    from app.database import SessionLocal
+    tenant = _tenants.resolve_tenant(
+        request.headers.get("x-tenant") or request.query_params.get("tenant") or "")
+    tenant_token = _tenants.set_tenant(tenant)
+    token = _auth.bearer_token(request.headers.get("authorization"))
+    ident = None
+    if token:
+        db = SessionLocal()
+        try:
+            ident = _auth.verify_token(db, token)
+        except Exception:
+            ident = None
+        finally:
+            db.close()
+    ctx = _auth.current_identity.set(ident)
+    try:
+        path = request.url.path
+        if _auth.auth_mode() == "local" and request.method != "OPTIONS" and path.startswith("/api/"):
+            public = (path in ("/api/health", "/api/auth/login", "/api/auth/status", "/api/tenants")
+                      or path.startswith("/api/avds/agent/"))
+            if not public and ident is None:
+                return JSONResponse({"detail": "authentication required"}, status_code=401)
+        return await call_next(request)
+    finally:
+        _auth.current_identity.reset(ctx)
+        _tenants.reset_tenant(tenant_token)
+
+
+@app.get("/api/tenants")
+def api_tenants():
+    """List available tenants/environments and the active one."""
+    from app import tenants as _tenants
+    return {"active": _tenants.get_tenant(), "tenants": _tenants.list_tenants()}
+
 
 def role_of(authorization: str | None = None, x_role: str | None = None) -> str:
     from app.security import role_of as _role_of
@@ -179,7 +237,7 @@ def require_role(minimum: str, role: str):
 @app.get("/api/me")
 def api_me(authorization: str | None = Header(default=None),
            x_role: str | None = Header(default=None)):
-    """Demo account descriptor. This is a role header, not real authentication."""
+    """Current account descriptor (authenticated session user or demo role)."""
     role = role_of(authorization, x_role)
     can = {
         "viewer": ["read"],
@@ -187,9 +245,15 @@ def api_me(authorization: str | None = Header(default=None),
         "admin": ["read", "assess", "detect", "workflow", "recovery", "remediation",
                   "retire_assets", "reset_demo", "manage_access"],
     }[role]
+    from app import auth as _auth
+    ident = _auth.current_identity.get()
+    if ident:
+        return {"username": ident.get("username"), "role": role, "permissions": can,
+                "demo": False, "auth_mode": _auth.auth_mode(),
+                "note": "Authenticated session user."}
     return {"username": "Demo Owner", "role": role, "permissions": can,
-            "demo": True,
-            "note": "Demo role header. Production deployments must use authenticated accounts."}
+            "demo": True, "auth_mode": _auth.auth_mode(),
+            "note": "Demo role header. Set CIVICSHIELD_AUTH_MODE=local for authenticated accounts."}
 
 
 def audit(db: Session, actor: str, action: str, detail: str = ""):
@@ -227,6 +291,8 @@ class AssetIn(BaseModel):
     name: str = Field(min_length=1)
     kind: str = "server"
     hostname: str = ""
+    ip_address: str = ""
+    mac_address: str = ""
     owner: str = ""
     os_name: str = ""
     environment: str = "production"
@@ -241,7 +307,9 @@ class AssetIn(BaseModel):
 def api_assets(db: Session = Depends(get_db)):
     rows = db.query(Asset).filter(Asset.retired == 0).order_by(Asset.id).all()
     return [AssetOut(id=r.id, name=r.name, kind=r.kind, zone=r.zone, status=r.status,
-                      hostname=r.hostname or "", owner=r.owner or "", criticality=r.criticality or "low") for r in rows]
+                      hostname=r.hostname or "", ip_address=r.ip_address or "",
+                      mac_address=r.mac_address or "", os_name=r.os_name or "",
+                      owner=r.owner or "", criticality=r.criticality or "low") for r in rows]
 
 
 @app.get("/assets", response_model=list[AssetOut])
@@ -267,10 +335,12 @@ def api_asset_one(asset_id: int, db: Session = Depends(get_db)):
     rels = db.query(AssetRelationship).filter(
         ((AssetRelationship.source_id == asset_id) | (AssetRelationship.target_id == asset_id))
     ).all()
-    return {"id": r.id, "name": r.name, "kind": r.kind, "hostname": r.hostname, "owner": r.owner,
-            "os_name": r.os_name, "environment": r.environment, "zone": r.zone,
+    return {"id": r.id, "name": r.name, "kind": r.kind, "hostname": r.hostname,
+            "ip_address": r.ip_address or "", "mac_address": r.mac_address or "",
+            "owner": r.owner, "os_name": r.os_name, "environment": r.environment, "zone": r.zone,
             "criticality": r.criticality, "criticality_reason": r.criticality_reason,
-            "status": r.status, "evidence": json.loads(r.evidence_json or "{}"),
+            "status": r.status, "created_at": r.created_at, "updated_at": r.updated_at,
+            "evidence": json.loads(r.evidence_json or "{}"),
             "relationships": [{"id": x.id, "source_type": x.source_type, "source_id": x.source_id,
                                "target_type": x.target_type, "target_id": x.target_id, "rel": x.rel} for x in rels]}
 
@@ -299,8 +369,8 @@ def api_asset_patch(asset_id: int, body: dict, db: Session = Depends(get_db),
     # only through the validated collector endpoint below. Allowing either
     # here would let an operator bypass retirement policy or forge evidence
     # that makes future rules evaluate to PASS.
-    allowed = {"name", "kind", "hostname", "owner", "os_name", "environment", "zone",
-               "criticality", "criticality_reason", "status"}
+    allowed = {"name", "kind", "hostname", "ip_address", "mac_address", "owner", "os_name",
+               "environment", "zone", "criticality", "criticality_reason", "status"}
     for k, v in body.items():
         if k in allowed:
             if isinstance(v, str) and len(v) > 120:
@@ -416,8 +486,8 @@ def api_relationship_delete(rid: int, db: Session = Depends(get_db),
     return {"id": rid, "deleted": True}
 
 
-CSV_COLUMNS = ["name", "kind", "hostname", "owner", "os_name", "environment",
-               "zone", "criticality", "criticality_reason", "status"]
+CSV_COLUMNS = ["name", "kind", "hostname", "ip_address", "mac_address", "owner", "os_name",
+               "environment", "zone", "criticality", "criticality_reason", "status"]
 
 
 class CsvImportIn(BaseModel):
@@ -3197,6 +3267,9 @@ def api_reset(body: DemoResetIn | None = None, db: Session = Depends(get_db),
     Admin-only: it wipes assets, findings, runs and incidents. env a/b/c
     selects the water utility, Cloud SaaS, or Hybrid Enterprise fixture."""
     require_role("admin", role_of(authorization, x_role))
+    from app import tenants as _tenants
+    if _tenants.get_tenant() != "demo":
+        raise HTTPException(403, "demo data reset is only available in the Demo Environment")
     from app.seed import seed
     try:
         return seed((body.env if body else "a"))

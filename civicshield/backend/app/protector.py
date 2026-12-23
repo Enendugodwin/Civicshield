@@ -284,8 +284,11 @@ def ensure_started() -> bool:
 
 
 def enable_wal() -> str:
-    """WAL + busy timeout so the worker and request threads do not lock each other."""
+    """WAL + busy timeout for SQLite test databases (no-op on PostgreSQL)."""
     from sqlalchemy import text as _text
+    from app.database import engine as _engine
+    if _engine.dialect.name != "sqlite":
+        return "not-applicable:postgresql"
     try:
         with SessionLocal() as db:
             mode = db.execute(_text("PRAGMA journal_mode=WAL")).scalar()

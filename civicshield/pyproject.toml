@@ -1,7 +1,7 @@
 [project]
 name = "civicshield"
 version = "0.1.0"
-description = "CivicShield water-resilience security demo API (FastAPI)"
+description = "CivicShield defensive security platform API (FastAPI)"
 requires-python = ">=3.12"
 # Keep in sync with backend/requirements.txt (local-dev mirror).
 dependencies = [
@@ -11,6 +11,9 @@ dependencies = [
   "pydantic>=2.0",
   "httpx>=0.27",
   "cryptography>=42",
+  "psycopg[binary]>=3.2",
+  "alembic>=1.13",
+  "reportlab>=4.0",
 ]
 
 [tool.vercel]

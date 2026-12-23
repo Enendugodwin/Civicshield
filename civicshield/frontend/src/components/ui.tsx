@@ -2,30 +2,24 @@ import React from 'react';
 import { AlertTriangle, Inbox } from 'lucide-react';
 
 export const SEV_COLOR: Record<string, string> = {
-  Critical: '#ef4444', High: '#f59e0b', Moderate: '#eab308', Medium: '#eab308',
-  Low: '#22c55e', Informational: '#60a5fa',
+  Critical: '#f43f5e', High: '#fb923c', Moderate: '#facc15', Medium: '#facc15',
+  Low: '#38bdf8', Informational: '#94a3b8',
 };
 export const STATUS_COLOR: Record<string, string> = {
-  Down: '#ef4444', Degraded: '#f59e0b', 'At Risk': '#eab308',
-  Recovering: '#3b82f6', Operational: '#22c55e', open: '#f59e0b', complete: '#22c55e',
-  enabled: '#22c55e', active: '#22c55e', yes: '#22c55e', ready: '#22c55e',
-  disabled: '#ef4444', no: '#ef4444', 'not ready': '#ef4444', expired: '#64748b', unknown: '#eab308',
-  PASS: '#22c55e', FAIL: '#ef4444', NA: '#64748b',
+  Down: '#f43f5e', Degraded: '#fb923c', 'At Risk': '#facc15',
+  Recovering: '#60a5fa', Operational: '#2dd4bf', open: '#fb923c', complete: '#2dd4bf',
+  enabled: '#2dd4bf', active: '#2dd4bf', yes: '#2dd4bf', ready: '#2dd4bf',
+  disabled: '#f43f5e', no: '#f43f5e', 'not ready': '#f43f5e', expired: '#64748b', unknown: '#facc15',
+  PASS: '#2dd4bf', FAIL: '#f43f5e', NA: '#64748b',
 };
 const KIND_COLOR: Record<string, string> = {
-  observed: '#60a5fa', evidence: '#a78bfa', interpretation: '#eab308',
-  suggestion: '#34d399', decision: '#f59e0b',
+  observed: '#60a5fa', evidence: '#a78bfa', interpretation: '#facc15',
+  suggestion: '#2dd4bf', decision: '#fb923c',
 };
 
-/** Shared chart palette so every Recharts surface matches the design system. */
 export const CHART = {
-  accent: '#34D399',
-  info: '#60A5FA',
-  warn: '#F59E0B',
-  danger: '#EF4444',
-  grid: '#26344D',
-  axis: '#94A3B8',
-  surface: '#192134',
+  accent: '#2DD4BF', info: '#60A5FA', warn: '#F59E0B', danger: '#F43F5E',
+  grid: '#1e2c43', axis: '#8195b1', surface: '#0e1627',
 };
 
 export function colorFor(v: string) {
@@ -34,27 +28,26 @@ export function colorFor(v: string) {
   const k = Object.keys(SEV_COLOR).find((x) => x.toLowerCase() === v?.toLowerCase());
   if (k) return SEV_COLOR[k];
   const s = Object.keys(STATUS_COLOR).find((x) => x.toLowerCase() === v?.toLowerCase());
-  return s ? STATUS_COLOR[s] : '#94a3b8';
+  return s ? STATUS_COLOR[s] : '#8195b1';
 }
 
 export function Badge({ text }: { text: string }) {
   const c = colorFor(text);
-  return <span className="badge" style={{ background: c + '1f', color: c, border: `1px solid ${c}4d` }}>{text}</span>;
+  return <span className="badge" style={{ background: c + '18', color: c, border: `1px solid ${c}55` }}>{text}</span>;
 }
 
 export function Page({ title, crumb, actions, children }: {
-  title: string; crumb: string; actions?: React.ReactNode; children: React.ReactNode;
+  title: string; crumb?: string; actions?: React.ReactNode; children: React.ReactNode;
 }) {
+  const trail = crumb ? crumb.split(' / ').join(' › ') : null;
   return (
     <div className="grid min-w-0 content-start gap-4">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:gap-4">
+      <div className="console-page-head">
         <div className="min-w-0">
-          <div className="mb-1 font-mono text-[10.5px] tracking-[0.02em] text-slate-500">{crumb}</div>
-          <h1 className="break-words text-balance">{title}</h1>
+          {trail && <div className="console-breadcrumb">{trail}</div>}
+          <h1 className="min-w-0 break-words">{title}</h1>
         </div>
-        {actions != null && (
-          <div className="flex flex-wrap items-center gap-2 sm:ml-auto sm:justify-end">{actions}</div>
-        )}
+        {actions != null && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{actions}</div>}
       </div>
       {children}
     </div>
@@ -73,8 +66,8 @@ export function Err({ msg, retry }: { msg: string; retry?: () => void }) {
 
 export function Empty({ msg }: { msg: string }) {
   return (
-    <div className="card flex items-center gap-2.5 text-[13px] text-slate-500">
-      <Inbox size={16} aria-hidden="true" className="shrink-0 text-slate-600" />
+    <div className="card flex items-center gap-2.5 text-[13px] text-slate-400">
+      <Inbox size={16} aria-hidden="true" className="shrink-0 text-slate-500" />
       <span>{msg}</span>
     </div>
   );
@@ -83,7 +76,7 @@ export function Empty({ msg }: { msg: string }) {
 export function Loading({ msg }: { msg: string }) {
   return (
     <div className="card grid gap-2.5" role="status" aria-label={msg}>
-      <span className="sr-only">{msg}…</span>
+      <span className="sr-only">{msg}</span>
       <div className="skeleton h-3.5 w-1/3" />
       <div className="skeleton h-3.5 w-full" />
       <div className="skeleton h-3.5 w-2/3" />
@@ -92,7 +85,12 @@ export function Loading({ msg }: { msg: string }) {
 }
 
 export async function download(path: string, filename: string) {
-  const res = await fetch(path);
+  const token = localStorage.getItem('cs_token') ?? '';
+  const role = localStorage.getItem('cs_role') ?? 'admin';
+  const tenant = localStorage.getItem('cs_tenant') ?? 'live';
+  const headers: Record<string, string> = { 'X-Tenant': tenant };
+  if (token) headers['Authorization'] = `Bearer ${token}`; else headers['X-Role'] = role;
+  const res = await fetch(path, { headers });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   const blob = await res.blob();
   const a = document.createElement('a');

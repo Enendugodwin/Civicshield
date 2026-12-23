@@ -1,6 +1,6 @@
 /** Theme registry: persisted in localStorage, applied as data-theme on <html>. */
 export const THEMES = [
-  { id: 'vault', label: 'Vault dark', blurb: 'Default low-light operations theme.' },
+  { id: 'vault', label: 'Console dark', blurb: 'Deep navy security operations console.' },
   { id: 'light', label: 'Light', blurb: 'Paper surfaces for bright rooms and print-like reading.' },
   { id: 'contrast', label: 'High contrast', blurb: 'Pure-black base with brighter text and stronger borders.' },
 ] as const;

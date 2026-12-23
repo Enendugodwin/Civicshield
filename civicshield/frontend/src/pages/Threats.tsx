@@ -7,7 +7,6 @@ export default function Threats() {
   const [items, setItems] = useState<any[]>([]);
   const [err, setErr] = useState('');
   const [loading, setLoading] = useState(true);
-  const [identity, setIdentity] = useState<any>(null);
   const [exposure, setExposure] = useState<any>(null);
   const [sync, setSync] = useState<any>(null);
   const [analyses, setAnalyses] = useState<Record<string, any>>({});
@@ -24,7 +23,6 @@ export default function Threats() {
   const [previews, setPreviews] = useState<Record<number, any>>({});
   const load = () => {
     api.get('/api/threat-indicators').then((d: any) => setItems(d.items ?? d ?? [])).catch((e) => setErr(String(e))).finally(() => setLoading(false));
-    api.get('/api/identity').then(setIdentity).catch(() => {});
     api.get('/api/threats/exposure').then(setExposure).catch(() => {});
     api.get('/api/threats/sync-status').then(setSync).catch(() => {});
     api.get('/api/detection/rules').then((d: any) => setRules(d.rules ?? [])).catch(() => {});
@@ -94,23 +92,6 @@ export default function Threats() {
     <Page title="Threat Intelligence" crumb="CivicShield / Resilience / Threat Intelligence"
       actions={<span className="text-[11px] text-slate-500">{items.length} indicators · unverified submissions never auto-block</span>}>
       {err && <Err msg={err} />}
-      {identity && (
-        <div className="card">
-          <h3 className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">Identity security — privileged accounts (from asset evidence)</h3>
-          <div className="text-[12px] text-slate-300 mb-2">
-            MFA coverage: <b>{identity.mfa_coverage === null ? 'unknown (no MFA evidence recorded)' : `${Math.round(identity.mfa_coverage * 100)}% of ${identity.accounts.length} accounts`}</b>
-            {identity.mfa_unknown > 0 && <span className="text-slate-500"> · {identity.mfa_unknown} with unknown MFA status (treated as unknown, not disabled)</span>}
-          </div>
-          <div className="tblwrap overflow-x-auto max-h-56"><table className="tbl min-w-[480px]">
-            <thead><tr><th>Asset</th><th>Account</th><th>MFA</th></tr></thead>
-            <tbody>{identity.accounts.map((a: any, i: number) => (
-              <tr key={i}><td className="text-slate-100">{a.asset}</td><td className="text-slate-400">{a.account}</td>
-                <td><Badge text={a.mfa} /></td></tr>
-            ))}</tbody>
-          </table></div>
-          <div className="text-[11px] text-slate-500 mt-1">Access changes are simulated and recorded with approvals — live accounts are never modified.</div>
-        </div>
-      )}
       {exposure && (
         <div className="card">
           <h3 className="text-[11px] uppercase tracking-wide text-slate-500 mb-1">
