@@ -24,3 +24,7 @@ civicshield/backend/tests/tmp_*.db
 
 *.db-shm
 *.db-wal
+
+civicshield-avds-agent-*
+*.msi
+# Generated agent installers come only from the CivicShield console.
