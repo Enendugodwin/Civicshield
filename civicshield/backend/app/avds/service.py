@@ -502,6 +502,42 @@ def ensure_agent_asset(db: Session, agent: AVDSAgent, actor: str = "system",
     return match
 
 
+def create_asset_for_agent(db: Session, agent: AVDSAgent, actor: str) -> Dict[str, Any]:
+    """Create a new CivicShield asset from an agent's inventory and bind it."""
+    existing = ensure_agent_asset(db, agent, actor=actor)
+    if existing is not None:
+        return link_info(db, agent.id)
+    inv = _loads(agent.inventory_json, {}) or {}
+    hostname = (agent.hostname or agent.name or agent.id).strip()[:255]
+    os_version = str(inv.get("os_version") or inv.get("os_name") or "").strip()[:120]
+    now = time.time()
+    asset = Asset(
+        name=(agent.name or hostname)[:255],
+        kind="workstation" if agent_os(agent) == "windows" else "server",
+        hostname=hostname,
+        owner="",
+        os_name=os_version,
+        environment="production",
+        zone="central",
+        criticality="moderate",
+        criticality_reason="Auto-registered from AVDS agent",
+        status="operational",
+        evidence_json="{}",
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(asset)
+    db.flush()
+    db.add(AVDSAssetLink(agent_id=agent.id, asset_id=asset.id, linked_by=actor, linked_at=now))
+    db.commit()
+    add_telemetry(db, agent.id, "assist", "info",
+                  f"new CivicShield asset {asset.name} (#{asset.id}) created and linked",
+                  {"asset_id": asset.id, "by": actor})
+    _audit(db, actor, "avds.asset.created",
+           f"agent_id={agent.id} asset_id={asset.id} asset_hostname={asset.hostname or ''}")
+    return link_info(db, agent.id)
+
+
 def apply_civicshield_assist(db: Session, agent: AVDSAgent, result: Dict[str, Any],
                              actor: Optional[str] = None) -> Dict[str, Any]:
     """Feed AVDS-collected evidence into CivicShield assets + detection/findings."""

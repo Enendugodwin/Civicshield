@@ -386,6 +386,13 @@ def api_agent_bind_asset(agent_id: str, body: BindAssetIn, request: Request,
     return service.bind_agent_asset(db, agent, body.asset_id, actor)
 
 
+@router.post("/agents/{agent_id}/create-asset", status_code=201)
+def api_agent_create_asset(agent_id: str, request: Request, db: Session = Depends(get_db)):
+    actor = _actor(request, "admin")
+    agent = _get_agent(db, agent_id)
+    return service.create_asset_for_agent(db, agent, actor)
+
+
 @router.post("/enrollment-tokens", status_code=201)
 def api_create_token(body: TokenIn, request: Request, db: Session = Depends(get_db)):
     actor = _actor(request, "admin")

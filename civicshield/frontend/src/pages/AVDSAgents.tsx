@@ -500,6 +500,10 @@ export default function AVDSAgents() {
                   </select>
                 </label>
                 <button className="btn" onClick={bindAsset} disabled={!isAdmin || !bindAssetId || busy === 'bind'}>Bind asset</button>
+                <button className="btn-sec" disabled={!isAdmin || busy === 'create-asset'}
+                  onClick={() => act('create-asset', () => api.post(`/api/avds/agents/${detail.id}/create-asset`, {}), 'New asset created and linked to this agent. Collect evidence to populate IP/MAC and OS details.')}>
+                  {busy === 'create-asset' ? 'Creating…' : 'Create & bind new asset'}
+                </button>
                 <button className="btn-sec" onClick={collectEvidence} disabled={busy === 'evidence' || detail.revoked || detail.status === 'uninstalled'}>Collect evidence</button>
               </div>
             )}
