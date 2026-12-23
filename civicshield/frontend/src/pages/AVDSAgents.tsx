@@ -317,17 +317,26 @@ export default function AVDSAgents() {
               <option value="windows">Windows (.exe)</option>
             </select>
             <button className="btn-sec" onClick={async () => {
+              if (!issued?.token) return;
               setErr('');
               const ext = agentOs === 'windows' ? 'exe' : 'sh';
               const filename = `civicshield-avds-agent-${agentVersion}-${agentOs}-x86_64.${ext}`;
-              try { await download(`/api/avds/agent-installer?os=${agentOs}&version=${encodeURIComponent(agentVersion)}`, filename); }
+              const q = new URLSearchParams({
+                os: agentOs, version: agentVersion, token: issued.token,
+                agent_name: tokLabel, group: tokGroup,
+              });
+              try { await download(`/api/avds/agent-installer?${q.toString()}`, filename); }
               catch (e: any) { setErr(String(e?.message ?? e)); }
-            }} disabled={!agentVersion} title="Download the CivicShield AVDS agent installer">
-              <Download size={14} aria-hidden="true" /> Download {agentOs === 'windows' ? '.exe' : '.sh'}
+            }} disabled={!agentVersion || !issued?.token}
+              title={issued?.token ? 'Download preconfigured installer with embedded API URL, token, name and group' : 'Generate an enrollment token first'}>
+              <Download size={14} aria-hidden="true" /> Download configured {agentOs === 'windows' ? '.exe' : '.sh'}
             </button>
             <button className="btn" onClick={() => setShowEnroll((v) => !v)} aria-expanded={showEnroll}>
               <KeyRound size={14} aria-hidden="true" /> {showEnroll ? 'Close' : 'Enroll new agent'}
             </button>
+            {!issued?.token && (
+              <span className="w-full text-right text-[10.5px] text-amber-300">Generate an enrollment token to enable a preconfigured installer download.</span>
+            )}
           </div>
         </div>
         {showEnroll && (
@@ -357,7 +366,8 @@ export default function AVDSAgents() {
               <div className="grid gap-1.5 rounded-md border border-accent/30 bg-accent/[0.05] p-2.5 text-[11px]">
                 <div className="font-semibold text-emerald-200">Token issued once — copy now (expires {fmt(issued.expires_at)})</div>
                 <code className="block break-all rounded bg-ink/60 px-2 py-1.5 font-mono text-[11px] text-emerald-200">{issued.token}</code>
-                <div className="text-slate-400">Run on a Linux or Windows host (Python 3.10+ with <code>cryptography</code>):</div>
+                <div className="font-medium text-emerald-100">Preconfigured download: choose version + platform above, then click <strong>Download configured</strong>. The installer contains the API URL, token, agent name and group — just run it after downloading (no arguments or prompts).</div>
+                <div className="text-slate-400">Or run manually on a Linux or Windows host (Python 3.10+ with <code>cryptography</code>):</div>
                 <code className="block break-all rounded bg-ink/60 px-2 py-1.5 font-mono text-[10.5px] text-slate-300">{enrollCmd}</code>
                 <code className="block break-all rounded bg-ink/60 px-2 py-1.5 font-mono text-[10.5px] text-slate-300">python -m avds_agent run --api {apiBase}</code>
                 <div className="text-slate-400">Simulated agent (no host changes, safe for demos/tests):</div>

@@ -30,6 +30,19 @@ if ($Uninstall) {
   exit 0
 }
 
+# If the installer was downloaded from the CivicShield console, connection
+# details are embedded next to this script.
+$EmbeddedConfig = Join-Path $PSScriptRoot "embedded-config.json"
+if (Test-Path $EmbeddedConfig) {
+  try {
+    $cfg = Get-Content -Path $EmbeddedConfig -Raw | ConvertFrom-Json
+    if (-not $Api -and $cfg.api_url) { $Api = [string]$cfg.api_url }
+    if (-not $Token -and $cfg.token) { $Token = [string]$cfg.token }
+    if (-not $PSBoundParameters.ContainsKey('Name') -and $cfg.name) { $Name = [string]$cfg.name }
+    if (-not $PSBoundParameters.ContainsKey('Group') -and $cfg.group) { $Group = [string]$cfg.group }
+  } catch { }
+}
+
 if (-not $Api) {
   $Api = (Read-Host "CivicShield API URL (e.g. https://84.12.76.63.sslip.io)").Trim()
 }

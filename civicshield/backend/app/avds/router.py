@@ -7,6 +7,7 @@ import os
 import json
 import pathlib
 import re
+import shlex
 import time
 import uuid
 import zipfile
@@ -219,7 +220,7 @@ def _validated_version(db: Session, requested: str) -> str:
     return version
 
 
-def _agent_zip_bytes(version: str) -> bytes:
+def _agent_zip_bytes(version: str, embedded: Optional[Dict[str, Any]] = None) -> bytes:
     root = _agent_root()
     agent_dir = root / "avds_agent"
     deploy_dir = root / "deploy" / "agent"
@@ -251,17 +252,32 @@ def _agent_zip_bytes(version: str) -> bytes:
             AGENT_PACKAGE_README.replace("CivicShield AVDS endpoint agent package",
                                          f"CivicShield AVDS endpoint agent package v{version}"),
         )
+        if embedded:
+            zf.writestr("deploy/agent/embedded-config.json", json.dumps(embedded, indent=2, sort_keys=True))
     return buf.getvalue()
 
 
-def _linux_installer_script(version: str) -> bytes:
-    payload = base64.b64encode(_agent_zip_bytes(version)).decode("ascii")
+def _linux_installer_script(version: str, embedded: Optional[Dict[str, Any]] = None) -> bytes:
+    payload = base64.b64encode(_agent_zip_bytes(version, embedded)).decode("ascii")
+    defaults = ""
+    if embedded:
+        args = [
+            "--api", str(embedded.get("api_url") or ""),
+            "--token", str(embedded.get("token") or ""),
+            "--name", str(embedded.get("name") or ""),
+            "--group", str(embedded.get("group") or "default"),
+        ]
+        defaults = "if [[ $# -eq 0 ]]; then set -- " + " ".join(shlex.quote(a) for a in args) + "; fi\n"
     script = f"""#!/usr/bin/env bash
 # CivicShield AVDS agent installer v{version} (Linux x86_64/arm64)
-# Usage: sudo ./civicshield-avds-agent-{version}-linux-x86_64.sh --api http://HOST:8080 --token avds_enroll_... [--name HOST] [--group default]
+# The connection details are embedded; just run: sudo ./civicshield-avds-agent-{version}-linux-x86_64.sh
+# Optional overrides: --api URL --token TOKEN --name NAME --group GROUP
 set -euo pipefail
-if [[ "$(id -u)" -ne 0 ]]; then echo "Run as root (sudo)." >&2; exit 1; fi
-if ! command -v python3 >/dev/null 2>&1; then echo "python3 is required." >&2; exit 1; fi
+if [[ "$(id -u)" -ne 0 ]]; then
+  if command -v sudo >/dev/null 2>&1; then exec sudo -- "$0" "$@"; fi
+  echo "Run as root (sudo)." >&2; exit 1
+fi
+{defaults}if ! command -v python3 >/dev/null 2>&1; then echo "python3 is required." >&2; exit 1; fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 printf '%s' '{payload}' | base64 -d > "$TMP/agent.zip"
@@ -274,11 +290,29 @@ exit $rc
     return script.encode("utf-8")
 
 
-def _windows_installer_exe(version: str) -> bytes:
+def _windows_installer_exe(version: str, embedded: Optional[Dict[str, Any]] = None) -> bytes:
     template_path = _agent_root() / "deploy" / "agent" / "windows-bootstrapper.exe"
     if not template_path.is_file():
         raise HTTPException(404, "Windows installer template is not available on this server")
-    return template_path.read_bytes() + WINDOWS_PAYLOAD_MARKER + _agent_zip_bytes(version)
+    return template_path.read_bytes() + WINDOWS_PAYLOAD_MARKER + _agent_zip_bytes(version, embedded)
+
+
+def _public_base_url(request: Request) -> str:
+    configured = os.getenv("CIVICSHIELD_PUBLIC_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    return str(request.base_url).rstrip("/")
+
+
+def _installer_embedded_config(request: Request, token: str, agent_name: str, group: str) -> Optional[Dict[str, Any]]:
+    token = (token or "").strip()
+    if not token:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{8,300}", token):
+        raise HTTPException(422, "invalid enrollment token format")
+    name = re.sub(r"[\x00-\x1f]", "", agent_name or "").strip()[:120]
+    grp = re.sub(r"[\x00-\x1f]", "", group or "").strip()[:64] or "default"
+    return {"api_url": _public_base_url(request), "token": token, "name": name, "group": grp}
 
 
 @router.get("/agent-versions")
@@ -293,8 +327,13 @@ def api_agent_versions(request: Request, db: Session = Depends(get_db)):
 
 @router.get("/agent-installer")
 def api_agent_installer(request: Request, os: str = "linux", version: str = "",
+                        token: str = "", agent_name: str = "", group: str = "",
                         db: Session = Depends(get_db)):
-    """Download a platform installer (.sh for Linux, .exe for Windows) for a version."""
+    """Download a platform installer (.sh for Linux, .exe for Windows).
+
+    When an enrollment token is supplied, the API URL, token, agent name and
+    group are embedded in the installer so the user only has to run it.
+    """
     _actor(request, "viewer")
     platform = os.strip().lower()
     if platform in ("win", "windows", "exe"):
@@ -304,12 +343,13 @@ def api_agent_installer(request: Request, os: str = "linux", version: str = "",
     else:
         raise HTTPException(422, "os must be linux or windows")
     ver = _validated_version(db, version)
+    embedded = _installer_embedded_config(request, token, agent_name, group)
     if platform == "windows":
-        content = _windows_installer_exe(ver)
+        content = _windows_installer_exe(ver, embedded)
         filename = f"civicshield-avds-agent-{ver}-windows-x86_64.exe"
         media = "application/vnd.microsoft.portable-executable"
     else:
-        content = _linux_installer_script(ver)
+        content = _linux_installer_script(ver, embedded)
         filename = f"civicshield-avds-agent-{ver}-linux-x86_64.sh"
         media = "application/x-sh"
     return Response(
