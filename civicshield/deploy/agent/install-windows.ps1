@@ -30,7 +30,16 @@ if ($Uninstall) {
   exit 0
 }
 
-if (-not $Api -or -not $Token) { throw "Usage: .\install-windows.ps1 -Api https://HOST -Token avds_enroll_... [-Name NAME] [-Group GROUP]" }
+if (-not $Api) {
+  $Api = (Read-Host "CivicShield API URL (e.g. https://84.12.76.63.sslip.io)").Trim()
+}
+if (-not $Token) {
+  $Token = (Read-Host "Enrollment token (avds_enroll_...)").Trim()
+}
+if (-not $Api -or -not $Token) {
+  throw "Usage: .\civicshield-avds-agent-windows-x86_64.exe -Api https://HOST -Token avds_enroll_... [-Name NAME] [-Group GROUP]  (or run without arguments to be prompted)"
+}
+$Api = $Api.TrimEnd('/')
 
 if (-not $SourceDir) {
   foreach ($cand in @((Join-Path $PSScriptRoot "..\.."), (Join-Path $PSScriptRoot "."), (Join-Path $env:TEMP "civicshield"))) {
