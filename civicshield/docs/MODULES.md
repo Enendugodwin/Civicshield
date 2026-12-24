@@ -95,6 +95,29 @@ recent events and pending response actions across the SIEM/XDR pipeline.
 
 ![AiDR Overview](screenshots/modules/12-aidr-overview.png)
 
+## AiDR — Readiness
+
+AiDR control readiness console: overall coverage score, control across
+integrations (detect, triage, respond, verify), integration control matrix,
+per-integration evidence and gaps, priority integrations, and per-agent module
+coverage. Scores are computed live from enrolled AVDS agents, event flow,
+firewall snapshots, response actions, YARA, AI review, threat feeds and audit
+records.
+
+![AiDR Readiness](screenshots/modules/22-aidr-readiness.png)
+
+## AiDR — Enforcement modes & High-alert
+
+AiDR enforcement modes control how much autonomy the AI has: **Low — Monitor**
+(advisory only, manual review, every action approved), **Moderate — Guarded**
+(auto AI review, AI proposes actions, human approves), **High-alert —
+Autonomous** (AI executes validated response actions without approval, signed,
+audited and reversible), and **Custom** (choose auto-review, auto-execute
+policy, allowed actions and minimum severity). High-alert turns the console
+red, adds a persistent HIGH-ALERT banner, and arms autonomous action.
+
+![AiDR High-alert mode](screenshots/modules/23-aidr-high-alert.png)
+
 ## AiDR — Events
 
 Stream of real host and console security events collected by AVDS agents

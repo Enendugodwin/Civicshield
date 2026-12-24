@@ -1022,3 +1022,45 @@ select option {
     animation: none;
   }
 }
+
+
+/* ---- AiDR high-alert enforcement mode: the console turns red ------------- */
+html[data-aidr-mode='high'] {
+  --rgb-accent-soft: 248 113 113;
+  --color-accent: #dc2626;
+  --color-accent-text: #f87171;
+}
+html[data-aidr-mode='high'] body {
+  background-image: radial-gradient(1100px 520px at 72% -12%, rgba(220, 38, 38, 0.16), transparent 68%);
+}
+html[data-aidr-mode='high'] .console-topbar {
+  border-bottom-color: rgba(248, 113, 113, 0.55);
+  background: linear-gradient(90deg, rgba(127, 29, 29, 0.34), rgba(7, 12, 22, 0.82) 45%);
+}
+html[data-aidr-mode='high'] .console-nav-item[aria-current='page'] {
+  border-left-color: #f87171;
+  background: linear-gradient(90deg, rgba(248, 113, 113, 0.18), rgba(248, 113, 113, 0.03));
+  color: #fee2e2;
+}
+html[data-aidr-mode='high'] .card,
+html[data-aidr-mode='high'] .kpi,
+html[data-aidr-mode='high'] .tblwrap {
+  border-color: rgba(248, 113, 113, 0.24);
+}
+html[data-aidr-mode='high'] .btn {
+  background: #dc2626;
+  color: #fff;
+}
+html[data-aidr-mode='high'] .btn:hover:not(:disabled) {
+  background: #ef4444;
+}
+html[data-aidr-mode='high'] .bg-accent\/20 {
+  background-color: rgba(248, 113, 113, 0.2) !important;
+}
+html[data-aidr-mode='high'] .text-accent-soft {
+  color: #f87171;
+}
+html[data-aidr-mode='high'] .border-accent\/30,
+html[data-aidr-mode='high'] .border-accent\/40 {
+  border-color: rgba(248, 113, 113, 0.45);
+}

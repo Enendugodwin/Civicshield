@@ -193,3 +193,126 @@ def test_agent_clock_skew_auto_recovery(tmp_path):
     assert abs(agent._server_time_offset - 36000.0) < 10
     persisted = agent.store.read_json("clock_offset.json", {})
     assert abs(float(persisted.get("offset_seconds", 0)) - 36000.0) < 10
+
+
+def _restore_settings(original):
+    client.patch("/api/aidr/settings", headers=ADMIN, json={
+        "mode": original.get("mode", "moderate"),
+        "auto_review": original.get("auto_review", True),
+        "auto_response": original.get("auto_response", "propose"),
+        "custom_actions": original.get("custom_actions", ["block_ip", "quarantine_file"]),
+        "custom_min_severity": original.get("custom_min_severity", "high"),
+    })
+
+
+def test_readiness_endpoint_reports_integrations_and_layers():
+    res = client.get("/api/aidr/readiness", headers=VIEWER)
+    assert res.status_code == 200, res.text
+    d = res.json()
+    assert d["overall"]["total"] == len(d["integrations"]) == 12
+    assert {"detect", "triage", "respond", "verify"} <= set(d["overall"]["layers"])
+    ids = {i["id"] for i in d["integrations"]}
+    assert {"avds_linux", "avds_windows", "firewall", "response", "yara",
+            "correlation", "ai_triage", "threat_intel", "console_audit",
+            "cloud_identity", "web_access_logs", "dlp_egress"} <= ids
+    assert all(0 <= i["score"] <= 100 for i in d["integrations"])
+    assert all(set(i["capabilities"]) == {"detect", "triage", "respond", "verify"}
+               for i in d["integrations"])
+    assert d["mode"]["id"] in ("low", "moderate", "high", "custom")
+    assert client.get("/api/aidr/readiness", headers={"X-Role": "bogus"}).status_code in (200, 401, 403)
+
+
+def test_enforcement_modes_policy_and_high_alert_execution(monkeypatch):
+    original = client.get("/api/aidr/settings", headers=ADMIN).json()
+    created: list = []
+    try:
+        high = client.patch("/api/aidr/settings", headers=ADMIN, json={"mode": "high"})
+        assert high.status_code == 200, high.text
+        body = high.json()
+        assert body["mode"] == "high" and body["high_alert"] is True
+        assert body["auto_review"] is True and body["auto_response"] == "auto_block"
+        assert set(body["auto_approve_actions"]) >= {
+            "block_ip", "kill_process", "quarantine_file", "isolate_host"}
+        assert body["auto_approve_min_severity"] == "low"
+
+        db = SessionLocal()
+        try:
+            allowed, min_sev = service._auto_approve_policy(db)
+            assert allowed == {"block_ip", "kill_process", "quarantine_file", "isolate_host"}
+            assert min_sev == "low"
+        finally:
+            db.close()
+
+        # High-alert executes AI proposals without approval (including isolate_host)
+        approved: list = []
+        def fake_approve(db, actor, action_id):
+            row = db.get(ResponseAction, int(action_id))
+            row.status = "queued"
+            row.approved_by = actor
+            row.job_id = f"job_test_{action_id}"
+            db.commit()
+            approved.append((action_id, actor))
+            return row
+        monkeypatch.setattr(service, "approve_response_action", fake_approve)
+        db = SessionLocal()
+        try:
+            row = ResponseAction(action_type="isolate_host", target="host", agent_id="agt_test",
+                                 status="pending_approval", mode="ai", reversible=1,
+                                 created_at=time.time())
+            db.add(row)
+            db.commit()
+            db.refresh(row)
+            created.append(row.id)
+            service._auto_approve_if_enabled(db, row, "low", actor="aidr")
+            db.refresh(row)
+            assert row.status == "queued" and row.mode == "auto"
+            assert approved and approved[-1][0] == row.id
+        finally:
+            db.close()
+
+        # Low mode never auto-approves anything
+        low = client.patch("/api/aidr/settings", headers=ADMIN, json={"mode": "low"}).json()
+        assert low["mode"] == "low" and low["auto_approve_enabled"] is False
+        assert low["auto_review"] is False and low["auto_response"] == "propose"
+        db = SessionLocal()
+        try:
+            row2 = ResponseAction(action_type="block_ip", target="203.0.113.50",
+                                  agent_id="agt_test", status="pending_approval",
+                                  mode="ai", reversible=1, created_at=time.time())
+            db.add(row2)
+            db.commit()
+            db.refresh(row2)
+            created.append(row2.id)
+            service._auto_approve_if_enabled(db, row2, "critical", actor="aidr")
+            db.refresh(row2)
+            assert row2.status == "pending_approval"
+        finally:
+            db.close()
+
+        custom = client.patch("/api/aidr/settings", headers=ADMIN, json={
+            "mode": "custom", "auto_review": True, "auto_response": "auto_block",
+            "custom_actions": ["block_ip", "quarantine_file"],
+            "custom_min_severity": "critical"}).json()
+        assert custom["mode"] == "custom" and custom["auto_approve_enabled"] is True
+        assert custom["auto_approve_actions"] == ["block_ip", "quarantine_file"]
+        assert custom["auto_approve_min_severity"] == "critical"
+
+        assert client.patch("/api/aidr/settings", headers=ADMIN,
+                            json={"mode": "god"}).status_code == 422
+        assert client.patch("/api/aidr/settings", headers=ADMIN,
+                            json={"custom_min_severity": "nope"}).status_code == 422
+        # Granular edits without a mode switch into Custom automatically
+        auto = client.patch("/api/aidr/settings", headers=ADMIN,
+                            json={"auto_response": "propose"}).json()
+        assert auto["mode"] == "custom" and auto["auto_approve_enabled"] is False
+    finally:
+        _restore_settings(original)
+        db = SessionLocal()
+        try:
+            for rid in created:
+                row = db.get(ResponseAction, rid)
+                if row is not None:
+                    db.delete(row)
+            db.commit()
+        finally:
+            db.close()

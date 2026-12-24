@@ -33,6 +33,8 @@ descriptions are in [`docs/MODULES.md`](docs/MODULES.md).
 | Recovery | ![Recovery](docs/screenshots/modules/10-recovery.png) |
 | AI Assistant | ![AI Assistant](docs/screenshots/modules/11-ai-assistant.png) |
 | AiDR — Overview | ![AiDR Overview](docs/screenshots/modules/12-aidr-overview.png) |
+| AiDR — Readiness | ![AiDR Readiness](docs/screenshots/modules/22-aidr-readiness.png) |
+| AiDR — High-alert mode | ![AiDR High-alert](docs/screenshots/modules/23-aidr-high-alert.png) |
 | AiDR — Events | ![AiDR Events](docs/screenshots/modules/13-aidr-events.png) |
 | AiDR — Incidents | ![AiDR Incidents](docs/screenshots/modules/14-aidr-incidents.png) |
 | AiDR — Detections | ![AiDR Detections](docs/screenshots/modules/15-aidr-detections.png) |

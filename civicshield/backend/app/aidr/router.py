@@ -1,4 +1,4 @@
-"""AiDR API routes (SIEM events, incidents/AI triage, XDR actions, YARA, host firewall)."""
+﻿"""AiDR API routes (SIEM events, incidents/AI triage, XDR actions, YARA, host firewall)."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -58,8 +58,11 @@ class RevertIn(BaseModel):
 
 
 class SettingsIn(BaseModel):
+    mode: Optional[str] = None
     auto_review: Optional[bool] = None
     auto_response: Optional[str] = None
+    custom_actions: Optional[List[str]] = None
+    custom_min_severity: Optional[str] = None
     collect_interval_seconds: Optional[int] = None
     retention_days: Optional[int] = None
 
@@ -128,6 +131,13 @@ class FirewallRemoveIn(BaseModel):
 def api_overview(request: Request, db: Session = Depends(get_db)):
     _actor(request, "viewer")
     return service.overview(db)
+
+
+@router.get("/readiness")
+def api_readiness(request: Request, db: Session = Depends(get_db)):
+    _actor(request, "viewer")
+    from app.aidr import readiness
+    return readiness.compute(db)
 
 
 @router.get("/detections")
@@ -341,3 +351,4 @@ def api_firewall_rule_remove(body: FirewallRemoveIn, request: Request, db: Sessi
         reason=body.reason or "Remove managed host firewall rule",
         mode="manual", auto_approve=False)
     return _action_payload(db, row)
+

@@ -1,21 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, Ban, Check, ChevronDown, ChevronRight, Clock, FileSearch, Flame, Lock, Pause, Play,
-  Plus, RefreshCw, RotateCcw, Save, ScanSearch, Search, ShieldAlert, ShieldBan, Siren, Trash2,
-  Unlock, Wifi, X,
+  Activity, Ban, Check, ChevronDown, ChevronRight, Clock, Eye, FileSearch, Flame, Gauge, Lock, Minus,
+  Pause, Play, Plus, RefreshCw, RotateCcw, Save, ScanSearch, Search, ShieldAlert, ShieldBan,
+  ShieldCheck, Siren, SlidersHorizontal, Trash2, Unlock, Wifi, X, Zap,
 } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page } from '../components/ui';
 
-type Tab = 'overview' | 'events' | 'incidents' | 'detections' | 'response' | 'firewall';
+type Tab = 'overview' | 'readiness' | 'events' | 'incidents' | 'detections' | 'response' | 'firewall';
 const TABS: { id: Tab; label: string; icon: typeof Activity }[] = [
   { id: 'overview', label: 'Overview', icon: Activity },
+  { id: 'readiness', label: 'Readiness', icon: Gauge },
   { id: 'events', label: 'Events', icon: FileSearch },
   { id: 'incidents', label: 'Incidents & AI', icon: Siren },
   { id: 'detections', label: 'Detections / YARA', icon: ScanSearch },
   { id: 'response', label: 'Response', icon: ShieldBan },
   { id: 'firewall', label: 'Host Firewall', icon: Flame },
 ];
+const STAGE_ORDER: { id: 'detect' | 'triage' | 'respond' | 'verify'; label: string }[] = [
+  { id: 'detect', label: 'Detect' },
+  { id: 'triage', label: 'Triage' },
+  { id: 'respond', label: 'Respond' },
+  { id: 'verify', label: 'Verify' },
+];
+const CUSTOM_ACTION_LABELS: Record<string, string> = {
+  block_ip: 'Block IP', kill_process: 'Kill process',
+  quarantine_file: 'Quarantine file', isolate_host: 'Isolate host',
+};
 
 const SEV_TONE: Record<string, string> = {
   critical: '#f43f5e', high: '#fb923c', medium: '#facc15', moderate: '#facc15',
@@ -27,6 +38,8 @@ const STATUS_TONE: Record<string, string> = {
   rejected: '#ef4444', reverted: '#94a3b8', pending: '#f59e0b', reviewed: '#2dd4bf',
   online: '#22c55e', offline: '#94a3b8', allow: '#2dd4bf', block: '#f43f5e',
   inbound: '#60a5fa', outbound: '#a78bfa', propose: '#60a5fa', auto_block: '#f43f5e',
+  connected: '#22c55e', partial: '#facc15', missing: '#64748b', gap: '#f43f5e',
+  operational: '#22c55e',
 };
 function Pill({ text }: { text: string }) {
   const t = String(text || '');
@@ -93,6 +106,8 @@ export default function AiDR() {
   const [loading, setLoading] = useState(true);
 
   const [overview, setOverview] = useState<any>(null);
+  const [readiness, setReadiness] = useState<any>(null);
+  const [readyLoading, setReadyLoading] = useState(false);
   const [assets, setAssets] = useState<any[]>([]);
   const [agents, setAgents] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>(null);
@@ -161,6 +176,20 @@ export default function AiDR() {
   const loadOverview = useCallback(async () => {
     try { setOverview(await api.get('/api/aidr/overview')); } catch (e: any) { setErr(String(e?.message ?? e)); }
   }, []);
+
+  const loadReadiness = useCallback(async () => {
+    setReadyLoading(true);
+    try { setReadiness(await api.get('/api/aidr/readiness')); }
+    catch (e: any) { setErr(String(e?.message ?? e)); }
+    finally { setReadyLoading(false); }
+  }, []);
+
+  const dispatchMode = (mode: string) => {
+    try {
+      localStorage.setItem('cs_aidr_mode', mode);
+      window.dispatchEvent(new CustomEvent('cs-aidr-mode', { detail: mode }));
+    } catch { /* ignore */ }
+  };
 
   const loadEvents = useCallback(async (filters = evFilters, limit = evLimit) => {
     setEvLoading(true);
@@ -273,6 +302,7 @@ export default function AiDR() {
     if (tab === 'firewall') loadFirewall();
     if (tab === 'response') loadActions();
     if (tab === 'overview') loadOverview();
+    if (tab === 'readiness') loadReadiness();
   }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openIncident = async (id: number) => {
@@ -342,16 +372,50 @@ export default function AiDR() {
     await Promise.all([loadIncidents(), loadActions(), loadOverview(), loadFirewall()]);
   });
 
+  const applyMode = (mode: string) => act(`mode-${mode}`, async () => {
+    if (mode === 'custom') {
+      const wasCustom = settings?.mode === 'custom';
+      const st: any = await api.patch('/api/aidr/settings', {
+        mode: 'custom',
+        auto_review: wasCustom ? !!settings?.auto_review : !!settings?.auto_review,
+        auto_response: wasCustom ? settings?.auto_response : 'propose',
+        custom_actions: settings?.custom_actions ?? ['block_ip', 'quarantine_file'],
+        custom_min_severity: settings?.custom_min_severity ?? 'high',
+      });
+      setSettings(st);
+      dispatchMode(st.mode);
+      setNotice('Custom enforcement mode active — adjust the controls and save.');
+    } else {
+      const st: any = await api.patch('/api/aidr/settings', { mode });
+      setSettings(st);
+      dispatchMode(st.mode);
+      setNotice(`Enforcement mode set to ${st.mode_label}.${st.high_alert ? ' High-alert: AI actions execute without approval (audited & reversible).' : ''}`);
+    }
+    await Promise.all([loadOverview(), tab === 'readiness' ? loadReadiness() : Promise.resolve()]);
+  });
+
+  const toggleCustomAction = (action: string) => {
+    setSettings((cur: any) => {
+      const next = new Set<string>(cur?.custom_actions ?? []);
+      if (next.has(action)) next.delete(action); else next.add(action);
+      return { ...cur, custom_actions: Array.from(next) };
+    });
+  };
+
   const saveSettings = () => act('settings', async () => {
     const st: any = await api.patch('/api/aidr/settings', {
+      mode: settings.mode || 'moderate',
       auto_review: !!settings.auto_review,
       auto_response: settings.auto_response,
+      custom_actions: settings.custom_actions ?? [],
+      custom_min_severity: settings.custom_min_severity || 'high',
       collect_interval_seconds: Number(settings.collect_interval_seconds),
       retention_days: Number(settings.retention_days),
     });
     setSettings(st);
-    setNotice('AiDR settings saved.');
-    await loadOverview();
+    dispatchMode(st.mode || 'moderate');
+    setNotice(`AiDR settings saved · enforcement mode ${st.mode_label || st.mode}.`);
+    await Promise.all([loadOverview(), loadReadiness()]);
   });
 
   const validateYara = () => act('yvalidate', async () => {
@@ -547,6 +611,27 @@ export default function AiDR() {
         ))}
       </div>
 
+      {settings && (
+        <div className="card flex flex-wrap items-center gap-2 py-2.5"
+          style={settings.high_alert ? {
+            borderColor: 'rgba(248,113,113,0.6)',
+            background: 'linear-gradient(90deg, rgba(220,38,38,0.16), rgba(220,38,38,0.03))',
+          } : undefined}>
+          <ShieldCheck size={15} aria-hidden="true" style={{ color: settings.mode_tone || '#facc15' }} />
+          <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-slate-500">Enforcement mode</span>
+          <span className="badge shrink-0" style={{
+            background: (settings.mode_tone || '#facc15') + '1f',
+            color: settings.mode_tone || '#facc15',
+            border: `1px solid ${(settings.mode_tone || '#facc15')}66`,
+          }}>{settings.mode_short || settings.mode} mode</span>
+          {settings.high_alert && <span className="badge shrink-0 border border-red-400/60 bg-red-500/15 text-red-200">AI executes without approval</span>}
+          <span className="min-w-0 flex-1 basis-[240px] text-[11.5px] leading-snug text-slate-400">{settings.mode_description}</span>
+          <button type="button" className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]" onClick={() => { setTab('response'); window.history.replaceState(null, '', '/aidr?tab=response'); }}>
+            <SlidersHorizontal size={12} aria-hidden="true" /> Manage mode
+          </button>
+        </div>
+      )}
+
       {/* ------------------------------------------------------------- OVERVIEW */}
       {tab === 'overview' && (
         <div className="grid min-w-0 gap-3">
@@ -645,6 +730,202 @@ export default function AiDR() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------ READINESS */}
+      {tab === 'readiness' && (
+        <div className="grid min-w-0 gap-3">
+          {readyLoading && !readiness && <Loading msg="Computing AiDR control readiness" />}
+          {!readyLoading && !readiness && (
+            <div className="card flex flex-wrap items-center gap-2 text-[12.5px] text-slate-400">
+              <span>Readiness could not be loaded.</span>
+              <button className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]" onClick={loadReadiness}>Retry</button>
+            </div>
+          )}
+          {readiness && (
+            <>
+              <div className="card grid min-w-0 gap-3 lg:grid-cols-[250px_1fr]">
+                <div className="flex flex-col justify-between gap-3 rounded-lg border border-line/60 bg-white/[0.02] p-3">
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase tracking-[0.09em] text-slate-500">AiDR control coverage</div>
+                    <div className="mt-1 flex items-end gap-1.5">
+                      <span className="font-display text-[44px] font-semibold leading-none" style={{ color: readiness.overall.tone }}>{readiness.overall.score}</span>
+                      <span className="pb-1.5 text-[12px] text-slate-500">/ 100</span>
+                    </div>
+                    <div className="mt-2"><Pill text={String(readiness.overall.grade)} /></div>
+                  </div>
+                  <div className="grid gap-1 text-[11.5px] text-slate-400">
+                    <div><b className="text-slate-200">{readiness.overall.connected}</b> connected · <b className="text-slate-200">{readiness.overall.partial}</b> partial · <b className="text-slate-200">{readiness.overall.missing}</b> gaps</div>
+                    <div>Enforcement: <span className="font-medium" style={{ color: readiness.mode.tone }}>{readiness.mode.label}</span></div>
+                    <div>{readiness.mode.high_alert ? 'Autonomous actions armed' : 'Human approval required for actions'}</div>
+                    <div className="text-[10.5px] text-slate-500">Evaluated {ago(readiness.generated_at)} · {readiness.events_24h} events / 24h</div>
+                  </div>
+                </div>
+                <div className="grid min-w-0 content-start gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-[13px] font-semibold text-slate-100">Control across integrations</h3>
+                      <p className="text-[11px] text-slate-500">Live blend of enrolled agents, event flow, firewall snapshots, response actions, YARA, AI review, threat feeds and audit trail.</p>
+                    </div>
+                    <button type="button" className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]" onClick={loadReadiness} disabled={readyLoading}>
+                      <RefreshCw size={12} aria-hidden="true" className={readyLoading ? 'animate-spin' : ''} /> Recompute
+                    </button>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                    {STAGE_ORDER.map((st) => {
+                      const layer = readiness.overall.layers?.[st.id] ?? { score: 0, ready: 0, relevant: 0, status: 'missing' };
+                      const tone = layer.score >= 80 ? '#2dd4bf' : layer.score > 0 ? '#facc15' : '#64748b';
+                      return (
+                        <div key={st.id} className="min-w-0 rounded-lg border border-line/60 bg-white/[0.02] p-2.5">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                            <span className="truncate">{layer.label}</span>
+                            <span className="font-mono text-slate-100">{layer.score}%</span>
+                          </div>
+                          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                            <div className="h-full rounded-full" style={{ width: `${layer.score}%`, background: tone }} />
+                          </div>
+                          <div className="mt-1 text-[10.5px] text-slate-500">{layer.ready}/{layer.relevant} integrations cover this stage</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="card grid min-w-0 gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[13px] font-semibold text-slate-100">Integration control matrix</h3>
+                  <span className="text-[11px] text-slate-500">Shows which controls AiDR actually holds for each integration.</span>
+                </div>
+                <div className="tblwrap min-w-0 overflow-x-auto">
+                  <table className="tbl w-full min-w-[860px] text-[11.5px]">
+                    <thead>
+                      <tr>
+                        <th>Integration</th><th>Control</th>
+                        {STAGE_ORDER.map((st) => <th key={st.id}>{st.label}</th>)}
+                        <th>Status</th><th>Key evidence / gap</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {readiness.integrations.map((it: any) => (
+                        <tr key={it.id}>
+                          <td>
+                            <div className="font-medium text-slate-100">{it.name}</div>
+                            <div className="text-[10.5px] text-slate-500">{it.category}</div>
+                          </td>
+                          <td>
+                            <div className="flex items-center gap-2">
+                              <div className="h-1.5 w-16 overflow-hidden rounded-full bg-white/[0.06]">
+                                <div className="h-full rounded-full" style={{ width: `${it.score}%`, background: it.status === 'missing' ? '#64748b' : it.score >= 80 ? '#2dd4bf' : '#facc15' }} />
+                              </div>
+                              <span className="font-mono text-slate-200">{it.score}%</span>
+                            </div>
+                          </td>
+                          {STAGE_ORDER.map((st) => (
+                            <td key={st.id}>
+                              {it.capabilities?.[st.id]
+                                ? <Check size={14} className="text-accent-soft" aria-label={`${st.label} covered`} />
+                                : <Minus size={14} className="text-slate-600" aria-label={`${st.label} not covered`} />}
+                            </td>
+                          ))}
+                          <td><Pill text={String(it.status)} /></td>
+                          <td>
+                            <div className="max-w-[300px] whitespace-normal text-[11px] leading-snug text-slate-400">
+                              {it.gaps?.length ? <span className="text-amber-200/90">{it.gaps[0]}</span> : it.evidence?.[0]}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+                <div className="card grid min-w-0 content-start gap-2">
+                  <h3 className="text-[13px] font-semibold text-slate-100">Integration detail ({readiness.integrations.length})</h3>
+                  <div className="grid max-h-[430px] gap-2 overflow-y-auto pr-1">
+                    {readiness.integrations.map((it: any) => (
+                      <div key={it.id} className="min-w-0 rounded-md border border-line/60 p-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-[11px] text-slate-500">{it.score}%</span>
+                          <span className="min-w-0 text-[12.5px] font-medium text-slate-100">{it.name}</span>
+                          <Pill text={String(it.status)} />
+                          <span className="ml-auto text-[10.5px] text-slate-500">{it.category}</span>
+                        </div>
+                        <div className="mt-1 text-[11.5px] leading-snug text-slate-400">{it.description}</div>
+                        <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] text-slate-400">
+                          {(it.evidence ?? []).map((e: string, i: number) => <li key={i}>{e}</li>)}
+                        </ul>
+                        {(it.gaps ?? []).length > 0 && (
+                          <div className="mt-1.5 rounded border border-amber-400/25 bg-amber-400/[0.05] px-2 py-1.5 text-[11px] leading-snug text-amber-200/90">
+                            {it.gaps.join(' · ')}
+                          </div>
+                        )}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                          <span className="min-w-0 flex-1">{it.next_step}</span>
+                          <button type="button" className="shrink-0 text-accent-soft hover:underline"
+                            onClick={() => { setTab(it.tab as Tab); window.history.replaceState(null, '', `/aidr?tab=${it.tab}`); loadReadiness(); }}>
+                            Open {it.tab} →
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid min-w-0 content-start gap-3">
+                  <div className="card grid min-w-0 content-start gap-2">
+                    <h3 className="text-[13px] font-semibold text-slate-100">Next control priorities</h3>
+                    {(readiness.priorities ?? []).length === 0 && <div className="text-[12px] text-slate-500">All integrations are operating at full control.</div>}
+                    <div className="grid gap-2">
+                      {(readiness.priorities ?? []).map((pr: any) => (
+                        <div key={pr.id} className="min-w-0 rounded-md border border-line/60 px-2.5 py-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[12px] font-medium text-slate-100">{pr.name}</span>
+                            <Pill text={String(pr.status)} />
+                            <span className="ml-auto font-mono text-[11px] text-slate-400">{pr.score}%</span>
+                          </div>
+                          <div className="mt-1 text-[11px] leading-snug text-amber-200/85">{pr.gap}</div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                            <span className="min-w-0 flex-1">{pr.next_step}</span>
+                            <button type="button" className="shrink-0 text-accent-soft hover:underline"
+                              onClick={() => { setTab(pr.tab as Tab); window.history.replaceState(null, '', `/aidr?tab=${pr.tab}`); }}>
+                              Open →
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="card grid min-w-0 content-start gap-2">
+                    <h3 className="text-[13px] font-semibold text-slate-100">Agent control coverage ({readiness.agents?.length ?? 0})</h3>
+                    {(readiness.agents ?? []).length === 0 && <div className="text-[12px] text-slate-500">No AVDS agents enrolled. Enroll an agent to give AiDR endpoint visibility and response control.</div>}
+                    {(readiness.agents ?? []).length > 0 && (
+                      <div className="tblwrap min-w-0 overflow-x-auto">
+                        <table className="tbl w-full min-w-[520px] text-[11px]">
+                          <thead><tr><th>Host</th><th>OS</th><th>State</th><th>Events 24h</th><th>EDR</th><th>Respond</th><th>Firewall</th></tr></thead>
+                          <tbody>
+                            {(readiness.agents ?? []).map((ag: any) => (
+                              <tr key={ag.id}>
+                                <td className="font-mono text-slate-200">{ag.hostname}</td>
+                                <td>{ag.os}</td>
+                                <td>{ag.online ? <span className="text-emerald-300">online</span> : <span className="text-slate-500">offline</span>}</td>
+                                <td className="font-mono">{ag.events_24h}</td>
+                                <td>{ag.edr ? <Check size={13} className="text-accent-soft" aria-label="enabled" /> : <Minus size={13} className="text-slate-600" aria-label="disabled" />}</td>
+                                <td>{ag.response ? <Check size={13} className="text-accent-soft" aria-label="enabled" /> : <Minus size={13} className="text-slate-600" aria-label="disabled" />}</td>
+                                <td>{ag.firewall ? <Check size={13} className="text-accent-soft" aria-label="enabled" /> : <Minus size={13} className="text-slate-600" aria-label="disabled" />}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1112,21 +1393,97 @@ export default function AiDR() {
       {tab === 'response' && (
         <div className="grid min-w-0 gap-3">
           {settings && (
-            <div className="card grid min-w-0 gap-2">
-              <h3 className="text-[13px] font-semibold text-slate-100">AiDR automation settings</h3>
+            <div className="card grid min-w-0 gap-3"
+              style={settings.high_alert ? {
+                borderColor: 'rgba(248,113,113,0.55)',
+                background: 'linear-gradient(135deg, rgba(220,38,38,0.10), rgba(25,33,52,0.86) 55%)',
+              } : undefined}>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">AI enforcement mode</h3>
+                <span className="text-[11px] text-slate-500">How much autonomy the AI has over response actions</span>
+                {settings.high_alert && (
+                  <span className="badge ml-auto border border-red-400/60 bg-red-500/15 text-red-200">
+                    <Zap size={11} aria-hidden="true" /> HIGH-ALERT ARMED
+                  </span>
+                )}
+              </div>
               <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                <label className="grid gap-1 text-[11px] text-slate-500">Auto AI review
-                  <select className="input min-w-0" value={settings.auto_review ? '1' : '0'} onChange={(e) => setSettings({ ...settings, auto_review: e.target.value === '1' })} aria-label="Auto AI review">
-                    <option value="1">Enabled — review new incidents automatically</option>
-                    <option value="0">Disabled — manual review only</option>
-                  </select>
-                </label>
-                <label className="grid gap-1 text-[11px] text-slate-500">AI response mode
-                  <select className="input min-w-0" value={settings.auto_response} onChange={(e) => setSettings({ ...settings, auto_response: e.target.value })} aria-label="AI response mode">
-                    <option value="propose">Propose actions for approval</option>
-                    <option value="auto_block">Auto-block high/critical IPs and quarantine files</option>
-                  </select>
-                </label>
+                {(settings.modes ?? []).map((m: any) => {
+                  const active = settings.mode === m.id;
+                  return (
+                    <button key={m.id} type="button" aria-pressed={active} disabled={!!busy}
+                      onClick={() => applyMode(m.id)}
+                      className={`min-w-0 rounded-lg border p-2.5 text-left transition-colors ${active ? 'bg-white/[0.06]' : 'border-line/60 hover:border-line'} disabled:opacity-60`}
+                      style={active ? { borderColor: m.tone + '99', boxShadow: `inset 0 0 0 1px ${m.tone}30` } : undefined}>
+                      <div className="flex items-center gap-2">
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: m.tone }} aria-hidden="true" />
+                        <span className="min-w-0 truncate text-[12.5px] font-medium text-slate-100">{m.label}</span>
+                        {active && <Check size={13} className="ml-auto shrink-0" style={{ color: m.tone }} aria-hidden="true" />}
+                      </div>
+                      <div className="mt-1 text-[11px] leading-snug text-slate-400">{m.description}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[11px] text-slate-400">
+                <span>Auto AI review: <b className="text-slate-200">{settings.auto_review ? 'on' : 'off'}</b></span>
+                <span>Action approval: <b className="text-slate-200">{settings.auto_approve_enabled ? 'autonomous' : 'human required'}</b></span>
+                {settings.auto_approve_enabled ? (
+                  <span>Auto-execute: <b className="text-slate-200">{(settings.auto_approve_actions ?? []).join(', ') || 'none'}</b> · min severity <b className="text-slate-200">{settings.auto_approve_min_severity}</b></span>
+                ) : (
+                  <span>AI proposes validated actions; an operator approves or rejects each one.</span>
+                )}
+              </div>
+              {settings.high_alert && (
+                <div className="flex items-start gap-2 rounded-md border border-red-400/50 bg-red-500/10 px-2.5 py-2 text-[11.5px] leading-snug text-red-100" role="alert">
+                  <Zap size={14} className="mt-0.5 shrink-0 text-red-300" aria-hidden="true" />
+                  <span><b>High-alert:</b> the AI will take actions without approval — high/critical/low validated proposals ({(settings.auto_approve_actions ?? []).join(', ')}) auto-execute as signed RESPONSE_ACTION jobs. Every action stays auditable and reversible from the Response desk; private and control-plane IPs are never auto-blocked.</span>
+                </div>
+              )}
+              {settings.mode === 'custom' && (
+                <div className="grid gap-2 rounded-md border border-violet-400/30 bg-violet-400/[0.04] p-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                  <label className="grid gap-1 text-[11px] text-slate-400">Auto AI review
+                    <select className="input min-w-0" value={settings.auto_review ? '1' : '0'}
+                      onChange={(e) => setSettings({ ...settings, auto_review: e.target.value === '1' })} aria-label="Custom auto AI review">
+                      <option value="1">Enabled — review new incidents automatically</option>
+                      <option value="0">Disabled — manual review only</option>
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-400">AI action policy
+                    <select className="input min-w-0" value={settings.auto_response}
+                      onChange={(e) => setSettings({ ...settings, auto_response: e.target.value })} aria-label="Custom AI action policy">
+                      <option value="propose">Propose actions for operator approval</option>
+                      <option value="auto_block">Auto-execute selected actions without approval</option>
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-400">Minimum severity for auto-execute
+                    <select className="input min-w-0" value={settings.custom_min_severity || 'high'}
+                      disabled={settings.auto_response !== 'auto_block'}
+                      onChange={(e) => setSettings({ ...settings, custom_min_severity: e.target.value })} aria-label="Custom minimum auto-execute severity">
+                      <option value="low">Low and above</option>
+                      <option value="medium">Medium and above</option>
+                      <option value="high">High and above</option>
+                      <option value="critical">Critical only</option>
+                    </select>
+                  </label>
+                  <div className="grid gap-1 text-[11px] text-slate-400">Allowed auto-execute actions
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.entries(CUSTOM_ACTION_LABELS).map(([id, label]) => {
+                        const checked = (settings.custom_actions ?? []).includes(id);
+                        const disabled = settings.auto_response !== 'auto_block';
+                        return (
+                          <label key={id} className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10.5px] ${checked ? 'border-accent/50 bg-accent/10 text-slate-100' : 'border-line/60 text-slate-400'} ${disabled ? 'opacity-50' : 'cursor-pointer'}`}>
+                            <input type="checkbox" className="h-3 w-3" checked={checked} disabled={disabled}
+                              onChange={() => toggleCustomAction(id)} aria-label={`Allow auto-execute ${label}`} />
+                            {label}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
                 <label className="grid gap-1 text-[11px] text-slate-500">Event collection interval (seconds, 0 = manual)
                   <input className="input min-w-0" type="number" min={0} max={3600} value={settings.collect_interval_seconds} onChange={(e) => setSettings({ ...settings, collect_interval_seconds: Number(e.target.value) })} aria-label="Event collection interval" />
                 </label>
@@ -1135,8 +1492,10 @@ export default function AiDR() {
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button className="btn" onClick={saveSettings} disabled={busy === 'settings'}><Save size={13} aria-hidden="true" /> Save settings</button>
-                <span className="text-[11px] text-slate-500">High/critical blocks and file quarantines require approval unless auto-block mode is selected. Isolation is never auto-approved.</span>
+                <button className="btn" onClick={saveSettings} disabled={busy === 'settings'}><Save size={13} aria-hidden="true" /> {busy === 'settings' ? 'Saving…' : 'Save settings'}</button>
+                <span className="min-w-0 flex-1 basis-[260px] text-[11px] leading-snug text-slate-500">
+                  Mode changes are audited. High-alert and custom auto-execute actions are signed, audited and reversible from the Response desk; isolation is reversible with restore_host.
+                </span>
               </div>
             </div>
           )}

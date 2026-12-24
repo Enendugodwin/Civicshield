@@ -33,6 +33,8 @@ and images are in [`civicshield/docs/MODULES.md`](civicshield/docs/MODULES.md).
 | Recovery | ![Recovery](civicshield/docs/screenshots/modules/10-recovery.png) |
 | AI Assistant | ![AI Assistant](civicshield/docs/screenshots/modules/11-ai-assistant.png) |
 | AiDR — Overview | ![AiDR Overview](civicshield/docs/screenshots/modules/12-aidr-overview.png) |
+| AiDR — Readiness | ![AiDR Readiness](civicshield/docs/screenshots/modules/22-aidr-readiness.png) |
+| AiDR — High-alert mode | ![AiDR High-alert](civicshield/docs/screenshots/modules/23-aidr-high-alert.png) |
 | AiDR — Events | ![AiDR Events](civicshield/docs/screenshots/modules/13-aidr-events.png) |
 | AiDR — Incidents | ![AiDR Incidents](civicshield/docs/screenshots/modules/14-aidr-incidents.png) |
 | AiDR — Detections | ![AiDR Detections](civicshield/docs/screenshots/modules/15-aidr-detections.png) |

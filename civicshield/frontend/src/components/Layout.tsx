@@ -26,7 +26,27 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
   };
   const [role, setRole] = useState(localStorage.getItem('cs_role') ?? 'admin');
   const [theme, setTheme] = useState<ThemeId>(getTheme());
+  const [aidrMode, setAidrMode] = useState<string>(() => {
+    try { return localStorage.getItem('cs_aidr_mode') || 'moderate'; } catch { return 'moderate'; }
+  });
   const [tenant, setTenant] = useState(localStorage.getItem('cs_tenant') ?? 'live');
+
+  useEffect(() => {
+    const applyMode = (value: string) => {
+      const mode = value || 'moderate';
+      setAidrMode(mode);
+      document.documentElement.setAttribute('data-aidr-mode', mode);
+      try { localStorage.setItem('cs_aidr_mode', mode); } catch { /* ignore */ }
+    };
+    applyMode(aidrMode);
+    api.get('/api/aidr/settings')
+      .then((s: any) => applyMode(String(s?.mode || 'moderate')))
+      .catch(() => { /* keep last known mode */ });
+    const onMode = (e: Event) => applyMode(String((e as CustomEvent)?.detail || 'moderate'));
+    window.addEventListener('cs-aidr-mode', onMode);
+    return () => window.removeEventListener('cs-aidr-mode', onMode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [tenants, setTenants] = useState<{ id: string; name: string }[]>([
     { id: 'live', name: 'Live Environment' }, { id: 'demo', name: 'Demo Environment' },
   ]);
@@ -172,6 +192,18 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
 
         <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 pb-12 sm:px-6 md:px-6 md:py-5 lg:px-8">
           <div className="app-shell grid content-start gap-4">
+            {aidrMode === 'high' && (
+              <div role="status" aria-live="polite"
+                className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-red-400/60 bg-red-500/[0.12] px-3 py-2 text-[12px] text-red-100 shadow-[0_0_28px_rgba(220,38,38,0.12)]">
+                <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-red-500" />
+                </span>
+                <strong className="font-semibold tracking-wide text-red-50">HIGH-ALERT MODE</strong>
+                <span className="min-w-0 flex-1 basis-[260px] text-red-200/90">AiDR autonomous enforcement is armed — validated AI response actions execute without approval (signed, audited, reversible).</span>
+                <Link to="/aidr?tab=response" className="shrink-0 font-medium text-red-100 underline underline-offset-2 hover:text-white">Manage mode</Link>
+              </div>
+            )}
             <Outlet />
           </div>
         </main>

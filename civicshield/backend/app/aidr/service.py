@@ -43,12 +43,49 @@ _ALL_ACTIONS = ("block_ip", "unblock_ip", "kill_process", "quarantine_file", "re
                 "isolate_host", "restore_host") + _FIREWALL_ACTIONS
 
 DEFAULT_SETTINGS = {
+    "aidr.mode": "moderate",  # low | moderate | high | custom
     "aidr.auto_review": "1",
     "aidr.auto_response": "propose",  # propose | auto_block
+    "aidr.custom_actions": "block_ip,quarantine_file",
+    "aidr.custom_min_severity": "high",
     "aidr.collect_interval_seconds": "60",
     "aidr.retention_days": "30",
     "aidr.last_collect": "0",
     "aidr.last_prune": "0",
+}
+
+# Enforcement modes control how much autonomy the AI has. Every mode keeps
+# response actions signed, audited and (where supported) reversible.
+ENFORCEMENT_MODES = {
+    "low": {
+        "id": "low", "label": "Low — Monitor", "short": "Low", "tone": "#38bdf8",
+        "enforcement": "manual",
+        "description": "AI advisory only. Incidents are reviewed manually and every response action waits for operator approval.",
+        "auto_review": False, "auto_response": "propose",
+        "auto_actions": [], "min_severity": "critical",
+    },
+    "moderate": {
+        "id": "moderate", "label": "Moderate — Guarded", "short": "Moderate", "tone": "#facc15",
+        "enforcement": "approval",
+        "description": "AI reviews new incidents automatically and proposes containment actions; a human approves or rejects every action.",
+        "auto_review": True, "auto_response": "propose",
+        "auto_actions": [], "min_severity": "high",
+    },
+    "high": {
+        "id": "high", "label": "High-alert — Autonomous", "short": "High-alert", "tone": "#f43f5e",
+        "enforcement": "autonomous",
+        "description": "AI reviews incidents and executes validated response actions without waiting for approval. Every action is signed, audited and reversible from the Response desk.",
+        "auto_review": True, "auto_response": "auto_block",
+        "auto_actions": ["block_ip", "kill_process", "quarantine_file", "isolate_host"],
+        "min_severity": "low",
+    },
+    "custom": {
+        "id": "custom", "label": "Custom", "short": "Custom", "tone": "#a78bfa",
+        "enforcement": "custom",
+        "description": "Choose AI review, whether AI may auto-execute actions, the allowed action types and the minimum severity.",
+        "auto_review": True, "auto_response": "propose",
+        "auto_actions": [], "min_severity": "high",
+    },
 }
 
 
@@ -644,19 +681,56 @@ def _create_action_row(db: Session, *, action_type: str, target: str, agent_id: 
     return row
 
 
+def _stored_mode(db: Session) -> str:
+    """Resolve the active enforcement mode, inferring legacy settings."""
+    raw = str(governance.get_setting(db, "aidr.mode", "") or "").strip().lower()
+    if raw in ENFORCEMENT_MODES:
+        return raw
+    auto_response = str(governance.get_setting(db, "aidr.auto_response", "propose") or "propose").lower()
+    auto_review = str(governance.get_setting(db, "aidr.auto_review", "1") or "1").lower()
+    if auto_response == "auto_block":
+        return "high" if auto_review in ("1", "true", "yes") else "custom"
+    return "moderate" if auto_review in ("1", "true", "yes") else "low"
+
+
+def _custom_actions(db: Session) -> List[str]:
+    raw = governance.get_setting(db, "aidr.custom_actions", "block_ip,quarantine_file") or ""
+    actions = [x.strip() for x in str(raw).split(",") if x.strip()]
+    return [a for a in actions if a in _AI_ACTION_TYPES]
+
+
+def _auto_approve_policy(db: Session) -> Tuple[set, str]:
+    """Return (allowed action types, minimum severity) for autonomous execution."""
+    mode = _stored_mode(db)
+    if mode == "high":
+        return set(_AI_ACTION_TYPES), "low"
+    if mode == "custom" and _setting(db, "aidr.auto_response") == "auto_block":
+        min_sev = _setting(db, "aidr.custom_min_severity") or "high"
+        if min_sev not in _SEV_RANK:
+            min_sev = "high"
+        return set(_custom_actions(db)), min_sev
+    return set(), "critical"
+
+
 def _auto_approve_if_enabled(db: Session, row: Optional[ResponseAction], severity: str,
                              actor: str = "aidr") -> None:
     if row is None:
         return
-    if _setting(db, "aidr.auto_response") != "auto_block":
+    allowed, min_sev = _auto_approve_policy(db)
+    if not allowed or row.action_type not in allowed:
         return
-    if row.action_type not in ("block_ip", "quarantine_file"):
-        return
-    if _rank(severity) < _rank("high"):
+    if _rank(severity) < _rank(min_sev):
         return
     try:
-        approve_response_action(db, actor, row.id)
         row.mode = "auto"
+        approve_response_action(db, actor, row.id)
+        db.refresh(row)
+        row.mode = "auto"
+        db.commit()
+        _audit(db, actor, "aidr.action.auto_approved",
+               f"id={row.id} action={row.action_type} target={row.target} "
+               f"mode={_stored_mode(db)} severity={severity}")
+        db.commit()
     except Exception:  # noqa: BLE001 - leave pending for an operator
         try:
             db.rollback()
@@ -1782,9 +1856,42 @@ def get_settings(db: Session) -> Dict[str, Any]:
     for key, default in DEFAULT_SETTINGS.items():
         value = governance.get_setting(db, key, default)
         out[key.replace("aidr.", "")] = value
+    mode = _stored_mode(db)
+    info = ENFORCEMENT_MODES[mode]
+    auto_review = str(out.get("auto_review", "1")) in ("1", "true", "True", "yes")
+    auto_response = str(out.get("auto_response", "propose"))
+    custom_actions = _custom_actions(db)
+    custom_min = str(out.get("custom_min_severity", "high") or "high").lower()
+    if custom_min not in _SEV_RANK:
+        custom_min = "high"
+    if mode == "high":
+        effective_actions = list(_AI_ACTION_TYPES)
+        effective_min = "low"
+        auto_approve = True
+    elif mode == "custom" and auto_response == "auto_block":
+        effective_actions = custom_actions
+        effective_min = custom_min
+        auto_approve = bool(custom_actions)
+    else:
+        effective_actions = []
+        effective_min = "high"
+        auto_approve = False
     return {
-        "auto_review": str(out.get("auto_review", "1")) in ("1", "true", "True", "yes"),
-        "auto_response": str(out.get("auto_response", "propose")),
+        "mode": mode,
+        "mode_label": info["label"],
+        "mode_short": info["short"],
+        "mode_tone": info["tone"],
+        "mode_description": info["description"],
+        "mode_enforcement": info["enforcement"],
+        "high_alert": mode == "high",
+        "modes": [dict(ENFORCEMENT_MODES[k]) for k in ("low", "moderate", "high", "custom")],
+        "auto_review": auto_review,
+        "auto_response": auto_response,
+        "auto_approve_enabled": auto_approve,
+        "auto_approve_actions": effective_actions,
+        "auto_approve_min_severity": effective_min,
+        "custom_actions": custom_actions,
+        "custom_min_severity": custom_min,
         "collect_interval_seconds": int(float(out.get("collect_interval_seconds", 60) or 60)),
         "retention_days": int(float(out.get("retention_days", 30) or 30)),
         "last_collect": float(out.get("last_collect", 0) or 0),
@@ -1792,13 +1899,46 @@ def get_settings(db: Session) -> Dict[str, Any]:
 
 
 def update_settings(db: Session, actor: str, patch: Dict[str, Any]) -> Dict[str, Any]:
-    if "auto_review" in patch:
+    mode_keys = {"auto_review", "auto_response", "custom_actions", "custom_min_severity"}
+    explicit_mode = "mode" in patch and patch.get("mode") is not None
+    if explicit_mode:
+        requested = str(patch.get("mode") or "").strip().lower()
+        if requested not in ENFORCEMENT_MODES:
+            raise HTTPException(422, "mode must be low, moderate, high or custom")
+    elif any(k in patch for k in mode_keys):
+        requested = "custom"  # editing granular settings directly switches to Custom
+    else:
+        requested = _stored_mode(db)
+    if explicit_mode:
+        if requested == "custom":
+            governance.set_setting(db, "aidr.mode", "custom", actor)
+        else:
+            info = ENFORCEMENT_MODES[requested]
+            governance.set_setting(db, "aidr.mode", requested, actor)
+            governance.set_setting(db, "aidr.auto_review", "1" if info["auto_review"] else "0", actor)
+            governance.set_setting(db, "aidr.auto_response", info["auto_response"], actor)
+            _audit(db, actor, "aidr.mode.changed", f"mode={requested} preset")
+    elif requested == "custom":
+        governance.set_setting(db, "aidr.mode", "custom", actor)
+    allow_granular = requested == "custom" or not explicit_mode
+    if "auto_review" in patch and allow_granular:
         governance.set_setting(db, "aidr.auto_review", "1" if patch["auto_review"] else "0", actor)
-    if "auto_response" in patch:
-        mode = str(patch["auto_response"] or "propose").lower()
-        if mode not in ("propose", "auto_block"):
+    if "auto_response" in patch and allow_granular:
+        resp_mode = str(patch["auto_response"] or "propose").lower()
+        if resp_mode not in ("propose", "auto_block"):
             raise HTTPException(422, "auto_response must be 'propose' or 'auto_block'")
-        governance.set_setting(db, "aidr.auto_response", mode, actor)
+        governance.set_setting(db, "aidr.auto_response", resp_mode, actor)
+    if "custom_actions" in patch:
+        raw_actions = patch.get("custom_actions") or []
+        if not isinstance(raw_actions, (list, tuple)):
+            raise HTTPException(422, "custom_actions must be a list")
+        cleaned = [str(a).strip() for a in raw_actions if str(a).strip() in _AI_ACTION_TYPES]
+        governance.set_setting(db, "aidr.custom_actions", ",".join(dict.fromkeys(cleaned)), actor)
+    if "custom_min_severity" in patch:
+        min_sev = str(patch.get("custom_min_severity") or "high").strip().lower()
+        if min_sev not in _SEV_RANK:
+            raise HTTPException(422, "custom_min_severity must be low, medium, high or critical")
+        governance.set_setting(db, "aidr.custom_min_severity", min_sev, actor)
     if "collect_interval_seconds" in patch:
         try:
             val = int(patch["collect_interval_seconds"])
@@ -1815,7 +1955,8 @@ def update_settings(db: Session, actor: str, patch: Dict[str, Any]) -> Dict[str,
         if not (1 <= val <= 365):
             raise HTTPException(422, "retention_days must be 1..365")
         governance.set_setting(db, "aidr.retention_days", str(val), actor)
-    _audit(db, actor, "aidr.settings.updated", _dumps(patch)[:500])
+    _audit(db, actor, "aidr.settings.updated",
+           _dumps({**patch, "active_mode": _stored_mode(db)})[:500])
     return get_settings(db)
 
 
