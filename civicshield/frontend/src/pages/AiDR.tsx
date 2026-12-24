@@ -7,15 +7,16 @@ import {
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page } from '../components/ui';
 
-type Tab = 'overview' | 'readiness' | 'events' | 'incidents' | 'detections' | 'response' | 'firewall';
+type Tab = 'overview' | 'readiness' | 'events' | 'incidents' | 'detections' | 'response' | 'firewall' | 'enforcement';
 const TABS: { id: Tab; label: string; icon: typeof Activity }[] = [
   { id: 'overview', label: 'Overview', icon: Activity },
   { id: 'readiness', label: 'Readiness', icon: Gauge },
   { id: 'events', label: 'Events', icon: FileSearch },
   { id: 'incidents', label: 'Incidents & AI', icon: Siren },
-  { id: 'detections', label: 'Detections / YARA', icon: ScanSearch },
+  { id: 'detections', label: 'Detections', icon: ScanSearch },
   { id: 'response', label: 'Response', icon: ShieldBan },
   { id: 'firewall', label: 'Host Firewall', icon: Flame },
+  { id: 'enforcement', label: 'Enforcement', icon: SlidersHorizontal },
 ];
 const STAGE_ORDER: { id: 'detect' | 'triage' | 'respond' | 'verify'; label: string }[] = [
   { id: 'detect', label: 'Detect' },
@@ -111,13 +112,6 @@ export default function AiDR() {
   const [assets, setAssets] = useState<any[]>([]);
   const [agents, setAgents] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>(null);
-  const [modePanelOpen, setModePanelOpen] = useState<boolean>(() => {
-    try { return localStorage.getItem('cs_aidr_mode_open') === '1'; } catch { return false; }
-  });
-  const setModePanel = (open: boolean) => {
-    setModePanelOpen(open);
-    try { localStorage.setItem('cs_aidr_mode_open', open ? '1' : '0'); } catch { /* ignore */ }
-  };
 
   // Events state
   const [events, setEvents] = useState<any[]>([]);
@@ -611,33 +605,12 @@ export default function AiDR() {
         {TABS.map((t) => (
           <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
             onClick={() => { setTab(t.id); window.history.replaceState(null, '', `/aidr?tab=${t.id}`); }}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] transition-colors ${tab === t.id ? 'bg-accent/20 font-medium text-white' : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'}`}>
+            className={`inline-flex min-h-[36px] items-center gap-1 rounded-md px-2.5 py-1.5 text-[12.5px] transition-colors ${tab === t.id ? 'bg-accent/20 font-medium text-white' : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'}`}>
             <t.icon size={14} aria-hidden="true" className={tab === t.id ? 'text-accent-soft' : ''} />
             {t.label}
           </button>
         ))}
       </div>
-
-      {settings && (
-        <div className="card flex flex-wrap items-center gap-2 py-2.5"
-          style={settings.high_alert ? {
-            borderColor: 'rgba(248,113,113,0.6)',
-            background: 'linear-gradient(90deg, rgba(220,38,38,0.16), rgba(220,38,38,0.03))',
-          } : undefined}>
-          <ShieldCheck size={15} aria-hidden="true" style={{ color: settings.mode_tone || '#facc15' }} />
-          <span className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-slate-500">Enforcement mode</span>
-          <span className="badge shrink-0" style={{
-            background: (settings.mode_tone || '#facc15') + '1f',
-            color: settings.mode_tone || '#facc15',
-            border: `1px solid ${(settings.mode_tone || '#facc15')}66`,
-          }}>{settings.mode_short || settings.mode} mode</span>
-          {settings.high_alert && <span className="badge shrink-0 border border-red-400/60 bg-red-500/15 text-red-200">AI executes without approval</span>}
-          <span className="min-w-0 flex-1 basis-[240px] text-[11.5px] leading-snug text-slate-400">{settings.mode_description}</span>
-          <button type="button" className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]" onClick={() => { setModePanel(true); setTab('response'); window.history.replaceState(null, '', '/aidr?tab=response'); }}>
-            <SlidersHorizontal size={12} aria-hidden="true" /> Manage mode
-          </button>
-        </div>
-      )}
 
       {/* ------------------------------------------------------------- OVERVIEW */}
       {tab === 'overview' && (
@@ -1399,129 +1372,6 @@ export default function AiDR() {
       {/* ------------------------------------------------------------- RESPONSE */}
       {tab === 'response' && (
         <div className="grid min-w-0 gap-3">
-          {settings && (
-            <div className="card grid min-w-0 gap-3"
-              style={settings.high_alert ? {
-                borderColor: 'rgba(248,113,113,0.55)',
-                background: 'linear-gradient(135deg, rgba(220,38,38,0.10), rgba(25,33,52,0.86) 55%)',
-              } : undefined}>
-              <button type="button" onClick={() => setModePanel(!modePanelOpen)}
-                aria-expanded={modePanelOpen} aria-controls="aidr-mode-panel"
-                className="flex w-full min-w-0 flex-wrap items-center gap-2 rounded-md text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-soft">
-                {modePanelOpen
-                  ? <ChevronDown size={15} className="shrink-0 text-slate-400" aria-hidden="true" />
-                  : <ChevronRight size={15} className="shrink-0 text-slate-400" aria-hidden="true" />}
-                <h3 className="text-[13px] font-semibold text-slate-100">AI enforcement mode</h3>
-                <span className="min-w-0 text-[11px] text-slate-500">{modePanelOpen ? 'How much autonomy the AI has over response actions' : `${settings.mode_label || settings.mode} · ${settings.auto_approve_enabled ? 'autonomous actions armed' : 'human approval required'}`}</span>
-                <span className="badge shrink-0" style={{
-                  background: (settings.mode_tone || '#facc15') + '1f',
-                  color: settings.mode_tone || '#facc15',
-                  border: `1px solid ${(settings.mode_tone || '#facc15')}66`,
-                }}>{settings.mode_short || settings.mode}</span>
-                {settings.high_alert && (
-                  <span className="badge shrink-0 border border-red-400/60 bg-red-500/15 text-red-200">
-                    <Zap size={11} aria-hidden="true" /> HIGH-ALERT ARMED
-                  </span>
-                )}
-                <span className="ml-auto shrink-0 text-[11px] text-slate-400">{modePanelOpen ? 'Collapse' : 'Expand'}</span>
-              </button>
-              {modePanelOpen && (
-              <div id="aidr-mode-panel" className="grid min-w-0 gap-3">
-              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                {(settings.modes ?? []).map((m: any) => {
-                  const active = settings.mode === m.id;
-                  return (
-                    <button key={m.id} type="button" aria-pressed={active} disabled={!!busy}
-                      onClick={() => applyMode(m.id)}
-                      className={`min-w-0 rounded-lg border p-2.5 text-left transition-colors ${active ? 'bg-white/[0.06]' : 'border-line/60 hover:border-line'} disabled:opacity-60`}
-                      style={active ? { borderColor: m.tone + '99', boxShadow: `inset 0 0 0 1px ${m.tone}30` } : undefined}>
-                      <div className="flex items-center gap-2">
-                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: m.tone }} aria-hidden="true" />
-                        <span className="min-w-0 truncate text-[12.5px] font-medium text-slate-100">{m.label}</span>
-                        {active && <Check size={13} className="ml-auto shrink-0" style={{ color: m.tone }} aria-hidden="true" />}
-                      </div>
-                      <div className="mt-1 text-[11px] leading-snug text-slate-400">{m.description}</div>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[11px] text-slate-400">
-                <span>Auto AI review: <b className="text-slate-200">{settings.auto_review ? 'on' : 'off'}</b></span>
-                <span>Action approval: <b className="text-slate-200">{settings.auto_approve_enabled ? 'autonomous' : 'human required'}</b></span>
-                {settings.auto_approve_enabled ? (
-                  <span>Auto-execute: <b className="text-slate-200">{(settings.auto_approve_actions ?? []).join(', ') || 'none'}</b> · min severity <b className="text-slate-200">{settings.auto_approve_min_severity}</b></span>
-                ) : (
-                  <span>AI proposes validated actions; an operator approves or rejects each one.</span>
-                )}
-              </div>
-              {settings.high_alert && (
-                <div className="flex items-start gap-2 rounded-md border border-red-400/50 bg-red-500/10 px-2.5 py-2 text-[11.5px] leading-snug text-red-100" role="alert">
-                  <Zap size={14} className="mt-0.5 shrink-0 text-red-300" aria-hidden="true" />
-                  <span><b>High-alert:</b> the AI will take actions without approval — high/critical/low validated proposals ({(settings.auto_approve_actions ?? []).join(', ')}) auto-execute as signed RESPONSE_ACTION jobs. Every action stays auditable and reversible from the Response desk; private and control-plane IPs are never auto-blocked.</span>
-                </div>
-              )}
-              {settings.mode === 'custom' && (
-                <div className="grid gap-2 rounded-md border border-violet-400/30 bg-violet-400/[0.04] p-2.5 sm:grid-cols-2 xl:grid-cols-4">
-                  <label className="grid gap-1 text-[11px] text-slate-400">Auto AI review
-                    <select className="input min-w-0" value={settings.auto_review ? '1' : '0'}
-                      onChange={(e) => setSettings({ ...settings, auto_review: e.target.value === '1' })} aria-label="Custom auto AI review">
-                      <option value="1">Enabled — review new incidents automatically</option>
-                      <option value="0">Disabled — manual review only</option>
-                    </select>
-                  </label>
-                  <label className="grid gap-1 text-[11px] text-slate-400">AI action policy
-                    <select className="input min-w-0" value={settings.auto_response}
-                      onChange={(e) => setSettings({ ...settings, auto_response: e.target.value })} aria-label="Custom AI action policy">
-                      <option value="propose">Propose actions for operator approval</option>
-                      <option value="auto_block">Auto-execute selected actions without approval</option>
-                    </select>
-                  </label>
-                  <label className="grid gap-1 text-[11px] text-slate-400">Minimum severity for auto-execute
-                    <select className="input min-w-0" value={settings.custom_min_severity || 'high'}
-                      disabled={settings.auto_response !== 'auto_block'}
-                      onChange={(e) => setSettings({ ...settings, custom_min_severity: e.target.value })} aria-label="Custom minimum auto-execute severity">
-                      <option value="low">Low and above</option>
-                      <option value="medium">Medium and above</option>
-                      <option value="high">High and above</option>
-                      <option value="critical">Critical only</option>
-                    </select>
-                  </label>
-                  <div className="grid gap-1 text-[11px] text-slate-400">Allowed auto-execute actions
-                    <div className="flex flex-wrap gap-1.5">
-                      {Object.entries(CUSTOM_ACTION_LABELS).map(([id, label]) => {
-                        const checked = (settings.custom_actions ?? []).includes(id);
-                        const disabled = settings.auto_response !== 'auto_block';
-                        return (
-                          <label key={id} className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10.5px] ${checked ? 'border-accent/50 bg-accent/10 text-slate-100' : 'border-line/60 text-slate-400'} ${disabled ? 'opacity-50' : 'cursor-pointer'}`}>
-                            <input type="checkbox" className="h-3 w-3" checked={checked} disabled={disabled}
-                              onChange={() => toggleCustomAction(id)} aria-label={`Allow auto-execute ${label}`} />
-                            {label}
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                <label className="grid gap-1 text-[11px] text-slate-500">Event collection interval (seconds, 0 = manual)
-                  <input className="input min-w-0" type="number" min={0} max={3600} value={settings.collect_interval_seconds} onChange={(e) => setSettings({ ...settings, collect_interval_seconds: Number(e.target.value) })} aria-label="Event collection interval" />
-                </label>
-                <label className="grid gap-1 text-[11px] text-slate-500">Event retention (days)
-                  <input className="input min-w-0" type="number" min={1} max={365} value={settings.retention_days} onChange={(e) => setSettings({ ...settings, retention_days: Number(e.target.value) })} aria-label="Event retention days" />
-                </label>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button className="btn" onClick={saveSettings} disabled={busy === 'settings'}><Save size={13} aria-hidden="true" /> {busy === 'settings' ? 'Saving…' : 'Save settings'}</button>
-                <span className="min-w-0 flex-1 basis-[260px] text-[11px] leading-snug text-slate-500">
-                  Mode changes are audited. High-alert and custom auto-execute actions are signed, audited and reversible from the Response desk; isolation is reversible with restore_host.
-                </span>
-              </div>
-              </div>
-              )}
-            </div>
-          )}
-
           {activeBlocks.length > 0 && (
             <div className="card grid min-w-0 gap-2">
               <h3 className="text-[13px] font-semibold text-slate-100">Active IP blocks ({activeBlocks.length})</h3>
@@ -1597,6 +1447,136 @@ export default function AiDR() {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* ---------------------------------------------------------- ENFORCEMENT */}
+      {tab === 'enforcement' && (
+        <div className="grid min-w-0 gap-3">
+          {!settings && <Loading msg="Loading enforcement settings" />}
+          {settings && (
+            <div className="card grid min-w-0 gap-3"
+              style={settings.high_alert ? {
+                borderColor: 'rgba(248,113,113,0.55)',
+                background: 'linear-gradient(135deg, rgba(220,38,38,0.10), rgba(25,33,52,0.86) 55%)',
+              } : undefined}>
+              <div className="flex flex-wrap items-center gap-2">
+                <ShieldCheck size={16} aria-hidden="true" style={{ color: settings.mode_tone || '#facc15' }} />
+                <h3 className="text-[13px] font-semibold text-slate-100">AI enforcement mode</h3>
+                <span className="min-w-0 text-[11px] text-slate-500">How much autonomy the AI has over response actions</span>
+                <span className="badge shrink-0" style={{
+                  background: (settings.mode_tone || '#facc15') + '1f',
+                  color: settings.mode_tone || '#facc15',
+                  border: `1px solid ${(settings.mode_tone || '#facc15')}66`,
+                }}>{settings.mode_short || settings.mode} mode</span>
+                {settings.high_alert && (
+                  <span className="badge shrink-0 border border-red-400/60 bg-red-500/15 text-red-200">
+                    <Zap size={11} aria-hidden="true" /> HIGH-ALERT ARMED
+                  </span>
+                )}
+                <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                  <button type="button" className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]"
+                    onClick={() => { setTab('readiness'); window.history.replaceState(null, '', '/aidr?tab=readiness'); }}>
+                    <Gauge size={12} aria-hidden="true" /> Readiness
+                  </button>
+                  <button type="button" className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]"
+                    onClick={() => { setTab('response'); window.history.replaceState(null, '', '/aidr?tab=response'); }}>
+                    <ShieldBan size={12} aria-hidden="true" /> Response desk
+                  </button>
+                </div>
+              </div>
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                  {(settings.modes ?? []).map((m: any) => {
+                    const active = settings.mode === m.id;
+                    return (
+                      <button key={m.id} type="button" aria-pressed={active} disabled={!!busy}
+                        onClick={() => applyMode(m.id)}
+                        className={`min-w-0 rounded-lg border p-2.5 text-left transition-colors ${active ? 'bg-white/[0.06]' : 'border-line/60 hover:border-line'} disabled:opacity-60`}
+                        style={active ? { borderColor: m.tone + '99', boxShadow: `inset 0 0 0 1px ${m.tone}30` } : undefined}>
+                        <div className="flex items-center gap-2">
+                          <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: m.tone }} aria-hidden="true" />
+                          <span className="min-w-0 truncate text-[12.5px] font-medium text-slate-100">{m.label}</span>
+                          {active && <Check size={13} className="ml-auto shrink-0" style={{ color: m.tone }} aria-hidden="true" />}
+                        </div>
+                        <div className="mt-1 text-[11px] leading-snug text-slate-400">{m.description}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[11px] text-slate-400">
+                  <span>Auto AI review: <b className="text-slate-200">{settings.auto_review ? 'on' : 'off'}</b></span>
+                  <span>Action approval: <b className="text-slate-200">{settings.auto_approve_enabled ? 'autonomous' : 'human required'}</b></span>
+                  {settings.auto_approve_enabled ? (
+                    <span>Auto-execute: <b className="text-slate-200">{(settings.auto_approve_actions ?? []).join(', ') || 'none'}</b> · min severity <b className="text-slate-200">{settings.auto_approve_min_severity}</b></span>
+                  ) : (
+                    <span>AI proposes validated actions; an operator approves or rejects each one.</span>
+                  )}
+                </div>
+                {settings.high_alert && (
+                  <div className="flex items-start gap-2 rounded-md border border-red-400/50 bg-red-500/10 px-2.5 py-2 text-[11.5px] leading-snug text-red-100" role="alert">
+                    <Zap size={14} className="mt-0.5 shrink-0 text-red-300" aria-hidden="true" />
+                    <span><b>High-alert:</b> the AI will take actions without approval — high/critical/low validated proposals ({(settings.auto_approve_actions ?? []).join(', ')}) auto-execute as signed RESPONSE_ACTION jobs. Every action stays auditable and reversible from the Response desk; private and control-plane IPs are never auto-blocked.</span>
+                  </div>
+                )}
+                {settings.mode === 'custom' && (
+                  <div className="grid gap-2 rounded-md border border-violet-400/30 bg-violet-400/[0.04] p-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                    <label className="grid gap-1 text-[11px] text-slate-400">Auto AI review
+                      <select className="input min-w-0" value={settings.auto_review ? '1' : '0'}
+                        onChange={(e) => setSettings({ ...settings, auto_review: e.target.value === '1' })} aria-label="Custom auto AI review">
+                        <option value="1">Enabled — review new incidents automatically</option>
+                        <option value="0">Disabled — manual review only</option>
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-400">AI action policy
+                      <select className="input min-w-0" value={settings.auto_response}
+                        onChange={(e) => setSettings({ ...settings, auto_response: e.target.value })} aria-label="Custom AI action policy">
+                        <option value="propose">Propose actions for operator approval</option>
+                        <option value="auto_block">Auto-execute selected actions without approval</option>
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-400">Minimum severity for auto-execute
+                      <select className="input min-w-0" value={settings.custom_min_severity || 'high'}
+                        disabled={settings.auto_response !== 'auto_block'}
+                        onChange={(e) => setSettings({ ...settings, custom_min_severity: e.target.value })} aria-label="Custom minimum auto-execute severity">
+                        <option value="low">Low and above</option>
+                        <option value="medium">Medium and above</option>
+                        <option value="high">High and above</option>
+                        <option value="critical">Critical only</option>
+                      </select>
+                    </label>
+                    <div className="grid gap-1 text-[11px] text-slate-400">Allowed auto-execute actions
+                      <div className="flex flex-wrap gap-1.5">
+                        {Object.entries(CUSTOM_ACTION_LABELS).map(([id, label]) => {
+                          const checked = (settings.custom_actions ?? []).includes(id);
+                          const disabled = settings.auto_response !== 'auto_block';
+                          return (
+                            <label key={id} className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[10.5px] ${checked ? 'border-accent/50 bg-accent/10 text-slate-100' : 'border-line/60 text-slate-400'} ${disabled ? 'opacity-50' : 'cursor-pointer'}`}>
+                              <input type="checkbox" className="h-3 w-3" checked={checked} disabled={disabled}
+                                onChange={() => toggleCustomAction(id)} aria-label={`Allow auto-execute ${label}`} />
+                              {label}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                  <label className="grid gap-1 text-[11px] text-slate-500">Event collection interval (seconds, 0 = manual)
+                    <input className="input min-w-0" type="number" min={0} max={3600} value={settings.collect_interval_seconds} onChange={(e) => setSettings({ ...settings, collect_interval_seconds: Number(e.target.value) })} aria-label="Event collection interval" />
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-500">Event retention (days)
+                    <input className="input min-w-0" type="number" min={1} max={365} value={settings.retention_days} onChange={(e) => setSettings({ ...settings, retention_days: Number(e.target.value) })} aria-label="Event retention days" />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button className="btn" onClick={saveSettings} disabled={busy === 'settings'}><Save size={13} aria-hidden="true" /> {busy === 'settings' ? 'Saving…' : 'Save settings'}</button>
+                  <span className="min-w-0 flex-1 basis-[260px] text-[11px] leading-snug text-slate-500">
+                    Mode changes are audited. High-alert and custom auto-execute actions are signed, audited and reversible from the Response desk; isolation is reversible with restore_host.
+                  </span>
+                </div>
+            </div>
+          )}
         </div>
       )}
 
