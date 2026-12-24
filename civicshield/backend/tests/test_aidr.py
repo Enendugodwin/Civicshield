@@ -445,3 +445,62 @@ def test_yara_match_counters_reconcile_with_events():
         assert rule.match_count == 0 and rule.last_matched_at == 0
     finally:
         db.close()
+
+
+def test_vulnerability_attempt_detection_rules():
+    now = time.time()
+
+    def ingest(events):
+        r = client.post("/api/aidr/events/ingest", headers=OPERATOR, json={"events": events})
+        assert r.status_code == 201, r.text
+        return r.json()
+
+    # Single-technique attempts auto-create incidents.
+    samples = [
+        ("203.0.113.61", "vuln_sqli_attempt", "GET /products?id=1' UNION SELECT username,password FROM users-- HTTP/1.1"),
+        ("203.0.113.62", "vuln_path_traversal_attempt", "GET /download?file=../../../../etc/passwd HTTP/1.1"),
+        ("203.0.113.63", "vuln_cmd_injection_attempt", "GET /ping?host=127.0.0.1; cat /etc/passwd HTTP/1.1"),
+        ("203.0.113.64", "vuln_xxe_attempt", 'POST /xml <!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'),
+        ("203.0.113.65", "vuln_ssti_attempt", "GET /render?name={{7*7}} HTTP/1.1"),
+        ("203.0.113.66", "vuln_upload_attempt", 'POST /upload multipart/form-data; filename="shell.jsp"'),
+        ("203.0.113.67", "vuln_scanner_activity", "GET / HTTP/1.1 User-Agent: sqlmap/1.8"),
+    ]
+    for i, (ip, action, msg) in enumerate(samples):
+        ingest([{"ts": now + i * 0.2, "source": "web", "category": "http",
+                 "action": "http_request", "src_ip": ip, "hostname": "web01", "message": msg}])
+        evs = client.get(f"/api/aidr/events?q={ip}", headers=VIEWER).json()["items"]
+        assert evs and evs[0]["action"] == action, (ip, evs[:1])
+        assert evs[0]["category"] == "vulnerability_attempt"
+
+    titles = " | ".join(i["title"] for i in client.get("/api/incidents", headers=VIEWER).json()
+                        if i.get("source") == "aidr")
+    assert "SQL injection attempt" in titles
+    assert "path traversal / LFI attempt" in titles
+    assert "command injection attempt" in titles
+    assert "XXE injection attempt" in titles
+    assert "server-side template injection attempt" in titles
+    assert "malicious file upload attempt" in titles
+    assert "vulnerability scanner activity" in titles
+    cats = {i["category"] for i in client.get("/api/incidents", headers=VIEWER).json()
+            if i.get("source") == "aidr"}
+    assert "vulnerability_attempt" in cats
+
+    # Multiple techniques from one source escalate to a critical burst incident.
+    burst_ip = "203.0.113.68"
+    ingest([
+        {"ts": now + 3, "source": "web", "category": "http", "src_ip": burst_ip,
+         "hostname": "web01", "message": "GET /?id=1' OR '1'='1"},
+        {"ts": now + 3.1, "source": "web", "category": "http", "src_ip": burst_ip,
+         "hostname": "web01", "message": "GET /?file=../../../../etc/passwd"},
+        {"ts": now + 3.2, "source": "web", "category": "http", "src_ip": burst_ip,
+         "hostname": "web01", "message": "GET /ping?h=127.0.0.1; whoami"},
+    ])
+    burst = [i for i in client.get("/api/incidents", headers=VIEWER).json()
+             if i.get("source") == "aidr" and "Vulnerability exploitation attempts" in i["title"]]
+    assert burst and burst[0]["severity"] == "critical"
+
+    # New rules are exposed in the correlation catalog.
+    catalog = {d["id"] for d in client.get("/api/aidr/detections", headers=VIEWER).json()["correlation"]}
+    assert {"COR-VULN-SQLI", "COR-VULN-XSS", "COR-VULN-TRAVERSAL", "COR-VULN-CMDI",
+            "COR-VULN-XXE", "COR-VULN-SSTI", "COR-VULN-UPLOAD", "COR-VULN-SCANNER",
+            "COR-VULN-BURST"} <= catalog

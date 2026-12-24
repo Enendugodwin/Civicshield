@@ -498,7 +498,38 @@ _SUSPICIOUS_PATTERNS = [
     (re.compile(r"(?i)(?:/var/www(?:/html)?|/usr/share/nginx/html|/srv/www|/opt/www|\\inetpub\\wwwroot)[^\n]{0,160}\.(?:php\d?|phtml|jsp|jspx|asp|aspx|ashx|asmx)\b"), "webroot_script_write"),
     (re.compile(r"(?i)\b(cat|head|tail|less|more|strings|grep|awk|sed|copy-item|get-content|type)\b[^\n]{0,180}(?:\.env\b|/etc/shadow\b|id_rsa\b|id_ecdsa\b|id_ed25519\b|\.aws/credentials|\.azure/|\.kube/config|\.git-credentials|\.pgpass|wp-config\.php|web\.config|appsettings\.json)"), "credential_file_access"),
     (re.compile(r"(?i)(?:webhook\.site|oast\.(?:pro|fun|live|me)|interact\.sh|burpcollaborator\.net|requestbin\.(?:com|net)|pipedream\.net|hookbin\.com|canarytokens\.(?:com|org))"), "webhook_egress"),
+    # ---- Vulnerability exploitation attempt detection pack ------------------
+    (re.compile(r"(?i)(?:'|%27)\s*(?:or|and)\s+(?:'?\d+'?\s*=\s*'?\d+|\d+\s*=\s*\d+)"), "vuln_sqli_attempt"),
+    (re.compile(r"(?i)union\s+(?:all\s+)?select\b|information_schema\.(?:tables|columns)|\bsleep\s*\(\s*\d+\s*\)|\bbenchmark\s*\("), "vuln_sqli_attempt"),
+    (re.compile(r"(?i)<script[^>]*>|javascript\s*:|on(?:error|load)\s*=|document\.cookie\s*[;+]|alert\s*\(\s*document\.cookie"), "vuln_xss_attempt"),
+    (re.compile(r"(?i)(?:;\s*(?:cat|id|whoami|uname|curl|wget|nc|bash|sh)\b|\|\s*(?:cat|id|whoami|uname|bash|sh)\b|`[^`]{1,120}`|\$\([^)]{1,120}\)|&&\s*(?:cat|id|whoami|uname|bash|sh)\b)"), "vuln_cmd_injection_attempt"),
+    (re.compile(r"(?i)<!ENTITY\b|<!DOCTYPE[^>]+\[|SYSTEM\s+[\"'](?:file|http)[^\"']*[\"']"), "vuln_xxe_attempt"),
+    (re.compile(r"(?i)\{\{\s*\d+\s*[*/+\-]\s*\d+\s*\}\}|\$\{\s*\d+\s*[*/+\-]\s*\d+\s*\}|\{%\s*(?:for|if|print)\b|__class__\.__mro__|__class__\.__subclasses__"), "vuln_ssti_attempt"),
+    (re.compile(r"(?i)(?:\.\./|\.\.\\|%2e%2e(?:%2f|/)|/etc/passwd\b|/etc/shadow\b|php://(?:filter|input)|file:///etc/|/proc/self/environ)"), "vuln_path_traversal_attempt"),
+    (re.compile(r"(?i)(?:multipart/form-data[^\n]{0,200}filename\s*=\s*[\"'][^\"']+\.(?:php\d?|phtml|jsp|jspx|aspx?|ashx|asmx)[\"']|filename\s*=\s*[\"'][^\"']+\.(?:php\d?|phtml|jsp|jspx|aspx?|ashx|asmx)[\"']|move_uploaded_file\s*\(|upload[^\n]{0,80}(?:webshell|web shell))"), "vuln_upload_attempt"),
+    (re.compile(r"(?i)(?:user-agent\s*[:=]\s*[\"']?\s*(?:sqlmap|nikto|nuclei|gobuster|ffuf|dirb|wpscan|masscan|nmap|havij)|\b(?:sqlmap|nikto|nuclei|gobuster|ffuf|wpscan)/\d)"), "vuln_scanner_activity"),
 ]
+_VULN_ACTIONS = {
+    "vuln_sqli_attempt", "vuln_xss_attempt", "vuln_cmd_injection_attempt",
+    "vuln_xxe_attempt", "vuln_ssti_attempt", "vuln_path_traversal_attempt",
+    "vuln_upload_attempt", "vuln_scanner_activity",
+}
+_VULN_SEVERITY = {
+    "vuln_sqli_attempt": "high", "vuln_xss_attempt": "high",
+    "vuln_cmd_injection_attempt": "critical", "vuln_xxe_attempt": "critical",
+    "vuln_ssti_attempt": "critical", "vuln_path_traversal_attempt": "high",
+    "vuln_upload_attempt": "critical", "vuln_scanner_activity": "high",
+}
+_VULN_LABELS = {
+    "vuln_sqli_attempt": "SQL injection attempt",
+    "vuln_xss_attempt": "cross-site scripting attempt",
+    "vuln_cmd_injection_attempt": "command injection attempt",
+    "vuln_xxe_attempt": "XXE injection attempt",
+    "vuln_ssti_attempt": "server-side template injection attempt",
+    "vuln_path_traversal_attempt": "path traversal / LFI attempt",
+    "vuln_upload_attempt": "malicious file upload attempt",
+    "vuln_scanner_activity": "vulnerability scanner activity",
+}
 _ARTEX_STRONG_ACTIONS = {
     "artex_user_agent", "artex_probe_marker", "web_server_spawn_shell",
     "sql_log_webshell_write", "webroot_script_write", "credential_file_access",
@@ -726,7 +757,7 @@ def normalize_event(item: Dict[str, Any], *, asset_id: str = "", agent_id: str =
     # Suspicious command detection on any process/auth message.
     full_text = " ".join(x for x in (ev.get("message"), ev.get("process"), ev.get("file_path")) if x)
     sus = _suspicious(full_text)
-    strong = sus in _ARTEX_STRONG_ACTIONS
+    strong = sus in _ARTEX_STRONG_ACTIONS or sus in _VULN_ACTIONS
     keep_action = ev.get("action") in ("yara_match", "defender_malware_detected",
                                        "audit_log_cleared", "service_installed")
     if sus and not keep_action and (
@@ -735,8 +766,9 @@ def normalize_event(item: Dict[str, Any], *, asset_id: str = "", agent_id: str =
                                               "general", "web", "http", "network"))):
         ev["action"] = sus
         if strong:
-            ev["category"] = _ARTEX_CATEGORY.get(sus, "execution")
-            ev["severity"] = _ARTEX_SEVERITY.get(sus, "high")
+            ev["category"] = (_ARTEX_CATEGORY.get(sus) or
+                              ("vulnerability_attempt" if sus in _VULN_ACTIONS else "execution"))
+            ev["severity"] = (_ARTEX_SEVERITY.get(sus) or _VULN_SEVERITY.get(sus) or "high")
             if not ev.get("process") and sus == "web_server_spawn_shell":
                 ev["process"] = (ev.get("message") or "")[:300]
         else:
@@ -986,6 +1018,7 @@ def _propose_for_event(db: Session, inc: Incident, ev: SecurityEvent, actor: str
     if ev.src_ip and not _is_private_ip(ev.src_ip):
         if ((ev.category in ("auth", "web", "http", "network") and ev.outcome in ("failure", "success"))
                 or ev.action in ("web_probe_burst", "artex_user_agent", "artex_probe_marker")
+                or ev.action in _VULN_ACTIONS
                 or "ioc" in (inc.dedupe_key or "") or "indicator" in (inc.dedupe_key or "")):
             proposals.append(("block_ip", ev.src_ip, {}, f"Hostile source IP from {ev.action or ev.category}"))
     if ev.action in ("suspicious_powershell", "remote_script_pipe_exec", "reverse_shell", "credential_theft_tool",
@@ -1145,6 +1178,30 @@ def correlate_events(db: Session, rows: List[SecurityEvent], actor: str = "aidr"
             inc = _upsert_incident(db, ev, f"susp:{ev.action}:{ev.agent_id}:{ev.process or ev.username or ev.category}",
                                    f"Suspicious activity on {host}: {ev.action.replace('_', ' ')}",
                                    "high", "execution", actor)
+        if inc is None and ev.action in _VULN_ACTIONS:
+            label = _VULN_LABELS.get(ev.action, ev.action.replace("_", " "))
+            src_ip = ev.src_ip or ""
+            since_v = ev.ts - 600
+            qv = (db.query(SecurityEvent.action)
+                  .filter(SecurityEvent.ts >= since_v, SecurityEvent.ts <= ev.ts + 5,
+                          SecurityEvent.action.in_(tuple(_VULN_ACTIONS))))
+            if src_ip:
+                qv = qv.filter(SecurityEvent.src_ip == src_ip)
+            else:
+                qv = qv.filter(SecurityEvent.agent_id == ev.agent_id)
+            vrows = qv.all()
+            kinds = {str(a) for (a,) in vrows if a}
+            attempts = len(vrows)
+            if len(kinds) >= 2 or attempts >= 3:
+                sev2 = "critical"
+                title = (f"Vulnerability exploitation attempts on {host} from {src_ip or 'local'} "
+                         f"({len(kinds)} technique(s), {attempts} attempts in 10m)")
+                key = f"vuln_burst:{ev.agent_id}:{src_ip or host}"
+            else:
+                sev2 = _VULN_SEVERITY.get(ev.action, "high")
+                title = f"Vulnerability exploitation attempt on {host}: {label}" + (f" from {src_ip}" if src_ip else "")
+                key = f"vuln:{ev.action}:{ev.agent_id}:{src_ip or ev.username or host}"
+            inc = _upsert_incident(db, ev, key, title, sev2, "vulnerability_attempt", actor)
         if inc is None and ev.category == "auth" and ev.outcome == "failure" and ev.src_ip:
             since = ev.ts - 300
             fails = (db.query(func.count(SecurityEvent.id))
@@ -2401,6 +2458,24 @@ def detections_catalog() -> List[Dict[str, Any]]:
          "description": "Outbound references to webhook.site, interact.sh, Burp Collaborator, oast.pro or similar callback services."},
         {"id": "COR-SECRET-BURST", "name": "Secret-file access burst", "severity": "high",
          "description": "Credential/secret file reads (.env, /etc/shadow, keys, cloud creds) - 3+ in 10 minutes escalates to critical."},
+        {"id": "COR-VULN-SQLI", "name": "SQL injection attempt", "severity": "high",
+         "description": "SQL injection payloads in requests or logs (UNION SELECT, quote OR 1=1, sqlmap, information_schema, time-based sleep)."},
+        {"id": "COR-VULN-XSS", "name": "Cross-site scripting attempt", "severity": "high",
+         "description": "Script injection payloads (script tags, javascript:, onerror/onload, document.cookie)."},
+        {"id": "COR-VULN-TRAVERSAL", "name": "Path traversal / LFI attempt", "severity": "high",
+         "description": "Directory traversal and local file inclusion indicators (../, %2e%2e, /etc/passwd, php://filter, file:///etc/)."},
+        {"id": "COR-VULN-CMDI", "name": "Command injection attempt", "severity": "critical",
+         "description": "OS command injection metacharacters and payloads (; cat, | whoami, $(...), backticks, && id)."},
+        {"id": "COR-VULN-XXE", "name": "XXE injection attempt", "severity": "critical",
+         "description": "XML external entity declarations and file/http SYSTEM references."},
+        {"id": "COR-VULN-SSTI", "name": "Server-side template injection attempt", "severity": "critical",
+         "description": "Template expression payloads ({{7*7}}, ${...}, {% for/if %}, __class__.__mro__)."},
+        {"id": "COR-VULN-UPLOAD", "name": "Malicious file upload attempt", "severity": "critical",
+         "description": "Multipart uploads of script extensions (php/jsp/aspx) or move_uploaded_file webshell attempts."},
+        {"id": "COR-VULN-SCANNER", "name": "Vulnerability scanner activity", "severity": "high",
+         "description": "Requests from known vulnerability scanners (sqlmap, nikto, nuclei, gobuster, ffuf, wpscan, nmap)."},
+        {"id": "COR-VULN-BURST", "name": "Vulnerability exploitation attempt burst", "severity": "critical",
+         "description": "Multiple attempt techniques or 3+ attempts from one source within 10 minutes - escalates to a critical incident."},
     ]
 
 

@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity, AlertTriangle, Bot, Check, ChevronRight, Clock, Copy, Download, FileSearch, Flame,
-  Loader2, Lock, MessageSquare, Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, ScanSearch, Search, Send, Server,
-  ShieldAlert, ShieldCheck, Siren, Sparkles, Square, Trash2, Unlock, Upload, X,
+  Loader2, Lock, Maximize2, MessageSquare, Minimize2, Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, ScanSearch, Search, Send, Server,
+  ShieldAlert, ShieldCheck, Siren, Sparkles, Square, Terminal, Trash2, Unlock, Upload, X,
 } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Err, Page, download } from '../components/ui';
@@ -136,6 +136,13 @@ export default function AIAssistant() {
   const [warPresence, setWarPresence] = useState<any[]>([]);
   const [warAlert, setWarAlert] = useState('');
   const [warAlertTone, setWarAlertTone] = useState<'info' | 'critical'>('info');
+  const [warDevices, setWarDevices] = useState<any[]>([]);
+  const [warDeviceId, setWarDeviceId] = useState<string>('');
+  const [warTermInput, setWarTermInput] = useState('');
+  const [warTermBusy, setWarTermBusy] = useState(false);
+  const [warTermLines, setWarTermLines] = useState<{ id: string; command: string; status: 'running' | 'done' | 'error'; stdout?: string; stderr?: string; exitCode?: number; durationMs?: number; error?: string }[]>([]);
+  const [warTermFull, setWarTermFull] = useState(false);
+  const warTermEndRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -475,6 +482,13 @@ export default function AIAssistant() {
     try { setWarReadiness(await api.get('/api/aidr/readiness')); } catch { /* optional */ }
   }, []);
 
+  const loadWarDevices = useCallback(async () => {
+    try {
+      const ag: any = await api.get('/api/avds/agents');
+      setWarDevices(Array.isArray(ag) ? ag : (ag?.items ?? []));
+    } catch { /* optional */ }
+  }, []);
+
   useEffect(() => { loadWarIncidents(); }, [loadWarIncidents]);
   useEffect(() => {
     if (mode !== 'war') return;
@@ -534,6 +548,38 @@ export default function AIAssistant() {
     const timer = window.setInterval(() => loadWarReadiness(), 30000);
     return () => window.clearInterval(timer);
   }, [mode, warIncidentId, loadWarReadiness]);
+
+  useEffect(() => {
+    if (mode !== 'war') return;
+    loadWarDevices();
+    const timer = window.setInterval(() => loadWarDevices(), 15000);
+    return () => window.clearInterval(timer);
+  }, [mode, loadWarDevices]);
+
+  useEffect(() => {
+    if (!warDevices.length) return;
+    setWarDeviceId((cur) => {
+      if (cur && warDevices.some((d: any) => d.id === cur)) return cur;
+      const hosts = (warDetail?.affected_hosts ?? []).map((h: any) => String(h).toLowerCase());
+      const match = warDevices.find((d: any) => hosts.includes(String(d.hostname || '').toLowerCase()));
+      const pick = match ?? warDevices.find((d: any) => d.online) ?? warDevices[0];
+      return pick?.id ?? '';
+    });
+  }, [warDevices, warDetail?.id]);
+
+  useEffect(() => { setWarTermLines([]); }, [warDeviceId]);
+  useEffect(() => { warTermEndRef.current?.scrollIntoView({ block: 'nearest' }); }, [warTermLines]);
+  useEffect(() => {
+    if (!warTermFull) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setWarTermFull(false); };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [warTermFull]);
 
   useEffect(() => {
     if (!warHandoffOpen) return;
@@ -696,6 +742,48 @@ export default function AIAssistant() {
     return out.slice(0, 6);
   }, [warDetail]);
 
+  const runWarTerminalCommand = async () => {
+    const command = warTermInput.trim();
+    if (!command || warTermBusy || !warDeviceId) return;
+    setErr(''); setWarNotice('');
+    const entryId = 'wterm-' + Date.now();
+    setWarTermLines((lines) => [...lines, { id: entryId, command, status: 'running' }]);
+    setWarTermInput('');
+    setWarTermBusy(true);
+    try {
+      const job: any = await api.post(`/api/avds/agents/${warDeviceId}/terminal`, { command, timeout_seconds: 30 });
+      let final: any = job;
+      const deadline = Date.now() + 55000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 1200));
+        final = await api.get(`/api/avds/jobs/${job.id}`);
+        if (['succeeded', 'failed', 'cancelled', 'rejected'].includes(String(final?.status))) break;
+      }
+      const result = final?.result ?? {};
+      setWarTermLines((lines) => lines.map((line) => line.id === entryId ? {
+        ...line,
+        status: final?.status === 'succeeded' ? 'done' : 'error',
+        stdout: result.stdout ?? '', stderr: result.stderr ?? '',
+        exitCode: result.exit_code, durationMs: result.duration_ms,
+        error: final?.status === 'succeeded' ? undefined : (final?.error || final?.status || 'no response from agent'),
+      } : line));
+    } catch (e: any) {
+      setWarTermLines((lines) => lines.map((line) => line.id === entryId ? { ...line, status: 'error', error: String(e?.message ?? e) } : line));
+    } finally { setWarTermBusy(false); }
+  };
+
+  const warIsAdmin = useMemo(() => {
+    try {
+      const u = JSON.parse(localStorage.getItem('cs_user') || 'null');
+      return (u?.role ?? localStorage.getItem('cs_role') ?? 'admin') === 'admin';
+    } catch { return (localStorage.getItem('cs_role') ?? 'admin') === 'admin'; }
+  }, []);
+  const warDevice = useMemo(
+    () => warDevices.find((d: any) => d.id === warDeviceId) || null,
+    [warDevices, warDeviceId]);
+  const warDeviceTerminalOk = !!warDevice
+    && !!warDevice.capabilities?.['terminal.remote']?.supported
+    && !!warDevice.enabled_modules?.['terminal.remote'];
   const activeWarCount = warIncidents.filter((i: any) => ['open', 'contained'].includes(String(i.status))).length;
 
   const chatPanel = (
@@ -1099,40 +1187,7 @@ export default function AIAssistant() {
             </div>
           )}
 
-          {warReadiness && (
-            <div className="grid gap-2 rounded-lg border border-line/60 bg-white/[0.02] p-2.5">
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <ShieldCheck size={13} className="text-accent-soft" aria-hidden="true" />
-                <span className="font-semibold uppercase tracking-wide text-slate-400">Control readiness</span>
-                <span className="font-mono text-[12px] text-slate-100">{warReadiness.overall?.score ?? 0}/100</span>
-                <span className="text-[10.5px] text-slate-500">{warReadiness.overall?.grade} · {warReadiness.overall?.connected} connected · {warReadiness.overall?.missing} gaps</span>
-                <Link to="/aidr?tab=readiness" className="ml-auto text-[10.5px] text-accent-soft hover:underline">Open readiness</Link>
-              </div>
-              <div className="grid gap-1.5 sm:grid-cols-4">
-                {Object.entries(warReadiness.overall?.layers ?? {}).map(([key, layer]: any) => (
-                  <div key={key} className="min-w-0">
-                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500"><span className="truncate">{layer.label}</span><span className="font-mono text-slate-300">{layer.score}%</span></div>
-                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
-                      <div className="h-full rounded-full" style={{ width: `${layer.score}%`, background: layer.score >= 80 ? '#2dd4bf' : layer.score > 0 ? '#facc15' : '#64748b' }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-              {(() => {
-                const hosts = warDetail?.affected_hosts ?? [];
-                const matched = (warReadiness.agents ?? []).filter((a: any) => hosts.includes(a.hostname));
-                return matched.length > 0 ? (
-                  <div className="flex flex-wrap gap-1.5 text-[10.5px] text-slate-500">
-                    {matched.map((a: any) => (
-                      <span key={a.id} className="rounded border border-line/60 px-1.5 py-0.5 font-mono">
-                        {a.hostname}: {a.online ? 'online' : 'offline'} · EDR {a.edr ? 'on' : 'off'} · response {a.response ? 'on' : 'off'} · firewall {a.firewall ? 'on' : 'off'}
-                      </span>
-                    ))}
-                  </div>
-                ) : null;
-              })()}
-            </div>
-          )}
+
 
           {warIncidents.length === 0 && !warLoading ? (
             <div className="card grid place-items-center gap-2 py-10 text-center">
@@ -1144,8 +1199,162 @@ export default function AIAssistant() {
           ) : warLoading && !warDetail ? (
             <div className="card grid place-items-center gap-2 py-10 text-[12.5px] text-slate-400"><Loader2 size={18} className="animate-spin text-accent-soft" aria-hidden="true" /> Loading incident telemetry…</div>
           ) : (
-            <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.15fr)]">
-              <div className="grid min-w-0 gap-3">
+            <div className="grid min-w-0 items-start gap-3 min-[1200px]:grid-cols-[250px_minmax(0,1fr)_250px]">
+              <div className="order-2 grid min-w-0 gap-3 min-[1200px]:sticky min-[1200px]:top-[3.25rem] min-[1200px]:order-1 min-[1200px]:max-h-[calc(100dvh-11rem)] min-[1200px]:overflow-y-auto">
+                <div className="card grid min-w-0 gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Server size={14} className="text-accent-soft" aria-hidden="true" />
+                    <h3 className="text-[13px] font-semibold text-slate-100">Devices</h3>
+                    <span className="ml-auto text-[10.5px] text-slate-500">
+                      {warDevices.filter((d: any) => d.online).length}/{warDevices.length} online
+                    </span>
+                    <button type="button" className="btn-sec !min-h-[28px] !px-2 !py-1" onClick={loadWarDevices} aria-label="Refresh devices"><RefreshCw size={11} aria-hidden="true" /></button>
+                  </div>
+                  <div className="text-[10.5px] leading-snug text-slate-500">Whole-device visibility: agents, modules, 24h telemetry and remote terminal.</div>
+                  {warDevices.length === 0 && <div className="rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[11.5px] text-slate-500">No AVDS agents enrolled.</div>}
+                  <div className="grid max-h-[230px] gap-1 overflow-y-auto pr-0.5">
+                    {warDevices.map((d: any) => {
+                      const sel = d.id === warDeviceId;
+                      const mods = d.enabled_modules ?? {};
+                      const events24 = (warReadiness?.agents ?? []).find((a: any) => a.id === d.id)?.events_24h ?? 0;
+                      return (
+                        <button key={d.id} type="button" onClick={() => setWarDeviceId(d.id)}
+                          aria-pressed={sel}
+                          className={`grid min-w-0 gap-1 rounded-lg border p-2 text-left transition-colors ${sel ? 'border-accent/45 bg-accent/[0.08]' : 'border-line/60 bg-white/[0.02] hover:border-line'}`}>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className={`h-2 w-2 shrink-0 rounded-full ${d.online ? 'bg-emerald-400' : 'bg-slate-600'}`} aria-hidden="true" />
+                            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-slate-100">{d.hostname || d.name || d.id}</span>
+                            <span className="badge shrink-0 border border-line/60 text-[9.5px] text-slate-400">{d.os || 'host'}</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 text-[9.5px] text-slate-500">
+                            <span>{d.online ? 'online' : 'offline'} · hb {d.last_heartbeat_age_seconds != null ? `${Math.round(d.last_heartbeat_age_seconds)}s` : '—'}</span>
+                            {d.asset?.asset_name && <span className="min-w-0 truncate">· {d.asset.asset_name}</span>}
+                            <span className="ml-auto font-mono">{events24} ev/24h</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-mono text-slate-600">
+                            <span className={mods['aidr.edr'] ? 'text-emerald-300' : ''}>EDR</span>
+                            <span className={mods['aidr.response'] ? 'text-emerald-300' : ''}>RESP</span>
+                            <span className={mods['aidr.firewall'] ? 'text-emerald-300' : ''}>FW</span>
+                            <span className={mods['terminal.remote'] ? 'text-emerald-300' : ''}>TERM</span>
+                            <span className="ml-auto">{d.agent_version}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className={warTermFull
+                  ? 'fixed inset-0 z-[95] flex flex-col gap-2 overflow-hidden bg-[#050912] p-3 sm:p-5'
+                  : 'card grid min-w-0 gap-2'}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Terminal size={14} className="text-accent-soft" aria-hidden="true" />
+                    <h3 className="text-[13px] font-semibold text-slate-100">Live Terminal</h3>
+                    {warDevice && <span className="min-w-0 truncate font-mono text-[10.5px] text-slate-400">{warDevice.hostname || warDevice.name}</span>}
+                    {warDeviceTerminalOk && warIsAdmin && (
+                      <span className="ml-auto flex items-center gap-1.5">
+                        {warTermLines.length > 0 && (
+                          <button type="button" className="btn-sec !min-h-[28px] !px-2 !py-1 text-[11px]" onClick={() => setWarTermLines([])}>Clear</button>
+                        )}
+                        <button type="button" className="btn-sec !min-h-[28px] !px-2 !py-1 text-[11px]" onClick={() => setWarTermFull((v) => !v)}
+                          aria-label={warTermFull ? 'Exit full screen' : 'Full screen'} title={warTermFull ? 'Exit full screen (Esc)' : 'Full screen'}>
+                          {warTermFull ? <Minimize2 size={12} aria-hidden="true" /> : <Maximize2 size={12} aria-hidden="true" />} {warTermFull ? 'Exit' : 'Full screen'}
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                  {!warDevice ? (
+                    <div className="rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[11.5px] text-slate-500">Select a device above to open a Live Terminal.</div>
+                  ) : !warIsAdmin ? (
+                    <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[11.5px] text-amber-200">Administrator role is required to use the Live Terminal.</div>
+                  ) : !warDevice.capabilities?.['terminal.remote']?.supported ? (
+                    <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[11.5px] text-amber-200">This agent does not advertise the Live Terminal capability yet.</div>
+                  ) : !warDevice.enabled_modules?.['terminal.remote'] ? (
+                    <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[11.5px] text-amber-200">Live Terminal capability is disabled on this agent. Enable terminal.remote in AVDS Agents.</div>
+                  ) : (
+                    <>
+                      <div className={`${warTermFull ? 'min-h-0 flex-1 max-h-none' : 'max-h-[240px] min-h-[140px]'} overflow-y-auto rounded-lg border border-line/70 bg-[#050912] p-2.5 font-mono text-[11.5px] leading-relaxed`} aria-live="polite">
+                        {warTermLines.length === 0 && (
+                          <div className="text-slate-600">No commands yet on {warDevice.hostname || warDevice.name}. Try <span className="text-slate-400">hostname</span>, <span className="text-slate-400">whoami</span> or <span className="text-slate-400">uname -a</span>.</div>
+                        )}
+                        {warTermLines.map((line) => (
+                          <div key={line.id} className="mb-2 last:mb-0">
+                            <div className="flex items-start gap-2">
+                              <span className="text-teal-300">$</span>
+                              <span className="break-all text-slate-100">{line.command}</span>
+                            </div>
+                            {line.status === 'running' ? (
+                              <div className="pl-4 text-slate-500">running on agent…</div>
+                            ) : (
+                              <>
+                                {line.stdout && <pre className="m-0 whitespace-pre-wrap break-words pl-4 text-slate-300">{line.stdout}</pre>}
+                                {line.stderr && <pre className="m-0 whitespace-pre-wrap break-words pl-4 text-rose-300">{line.stderr}</pre>}
+                                {line.error && <div className="break-words pl-4 text-rose-300">{line.error}</div>}
+                                {line.exitCode !== undefined && (
+                                  <div className="pl-4 text-[10px] text-slate-500">exit {line.exitCode}{line.durationMs != null ? ` · ${line.durationMs}ms` : ''}</div>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        ))}
+                        <div ref={warTermEndRef} />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[12px] text-teal-300">$</span>
+                        <input className="input min-w-0 flex-1 py-1.5 font-mono text-[12px]" value={warTermInput}
+                          onChange={(e) => setWarTermInput(e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); runWarTerminalCommand(); } }}
+                          placeholder={warTermBusy ? 'Waiting for agent response…' : `Command on ${warDevice.hostname || warDevice.name} (admin only)`}
+                          aria-label="War room live terminal command"
+                          disabled={warTermBusy || !!warDevice.revoked || warDevice.status === 'uninstalled'} />
+                        <button type="button" className="btn !min-h-[32px] !px-3 !py-1 text-[11.5px]" onClick={runWarTerminalCommand}
+                          disabled={warTermBusy || !warTermInput.trim() || !!warDevice.revoked || warDevice.status === 'uninstalled'}>
+                          {warTermBusy ? 'Running…' : 'Run'}
+                        </button>
+                      </div>
+                      <div className="text-[10px] leading-snug text-slate-500">Runs as the agent service account via signed jobs and is audit-logged. Full screen supports long output; Esc exits.</div>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="order-1 min-w-0 min-[1200px]:order-2">
+                {chatPanel}
+              </div>
+              <div className="order-3 grid min-w-0 gap-3 min-[1200px]:sticky min-[1200px]:top-[3.25rem] min-[1200px]:max-h-[calc(100dvh-11rem)] min-[1200px]:overflow-y-auto">
+{warReadiness && (
+                  <div className="grid gap-2 rounded-lg border border-line/60 bg-white/[0.02] p-2.5">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <ShieldCheck size={13} className="text-accent-soft" aria-hidden="true" />
+                      <span className="font-semibold uppercase tracking-wide text-slate-400">Control readiness</span>
+                      <span className="font-mono text-[12px] text-slate-100">{warReadiness.overall?.score ?? 0}/100</span>
+                      <span className="text-[10.5px] text-slate-500">{warReadiness.overall?.grade} · {warReadiness.overall?.connected} connected · {warReadiness.overall?.missing} gaps</span>
+                      <Link to="/aidr?tab=readiness" className="ml-auto text-[10.5px] text-accent-soft hover:underline">Open readiness</Link>
+                    </div>
+                    <div className="grid gap-1.5 sm:grid-cols-4">
+                      {Object.entries(warReadiness.overall?.layers ?? {}).map(([key, layer]: any) => (
+                        <div key={key} className="min-w-0">
+                          <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500"><span className="truncate">{layer.label}</span><span className="font-mono text-slate-300">{layer.score}%</span></div>
+                          <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                            <div className="h-full rounded-full" style={{ width: `${layer.score}%`, background: layer.score >= 80 ? '#2dd4bf' : layer.score > 0 ? '#facc15' : '#64748b' }} />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    {(() => {
+                      const hosts = warDetail?.affected_hosts ?? [];
+                      const matched = (warReadiness.agents ?? []).filter((a: any) => hosts.includes(a.hostname));
+                      return matched.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5 text-[10.5px] text-slate-500">
+                          {matched.map((a: any) => (
+                            <span key={a.id} className="rounded border border-line/60 px-1.5 py-0.5 font-mono">
+                              {a.hostname}: {a.online ? 'online' : 'offline'} · EDR {a.edr ? 'on' : 'off'} · response {a.response ? 'on' : 'off'} · firewall {a.firewall ? 'on' : 'off'}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null;
+                    })()}
+                  </div>
+                )}
                 <div className="card grid min-w-0 gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Activity size={14} className="text-accent-soft" aria-hidden="true" />
@@ -1300,7 +1509,6 @@ export default function AIAssistant() {
                   </div>
                 </div>
               </div>
-              {chatPanel}
             </div>
           )}
         </div>
