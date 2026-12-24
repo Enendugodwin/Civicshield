@@ -13,6 +13,36 @@ service impact, guides remediation and tests recovery.
 - `scripts/` — helper scripts
 - `sample-data/` — sample inventory fixtures
 
+## Module gallery
+
+Screenshots of every module from the live platform
+([https://84.12.76.63.sslip.io](https://84.12.76.63.sslip.io)); full
+descriptions are in [`docs/MODULES.md`](docs/MODULES.md).
+
+| Module | Screenshot |
+| --- | --- |
+| Overview | ![Overview](docs/screenshots/modules/01-overview.png) |
+| Infrastructure Map | ![Infrastructure Map](docs/screenshots/modules/02-infrastructure-map.png) |
+| Assets | ![Assets](docs/screenshots/modules/03-assets.png) |
+| Assessments | ![Assessments](docs/screenshots/modules/04-assessments.png) |
+| Findings & Risk | ![Findings & Risk](docs/screenshots/modules/05-findings.png) |
+| Attack Paths | ![Attack Paths](docs/screenshots/modules/06-attack-paths.png) |
+| Incident Response | ![Incident Response](docs/screenshots/modules/07-incident-response.png) |
+| Threat Intelligence | ![Threat Intelligence](docs/screenshots/modules/08-threat-intelligence.png) |
+| Remediation | ![Remediation](docs/screenshots/modules/09-remediation.png) |
+| Recovery | ![Recovery](docs/screenshots/modules/10-recovery.png) |
+| AI Assistant | ![AI Assistant](docs/screenshots/modules/11-ai-assistant.png) |
+| AiDR — Overview | ![AiDR Overview](docs/screenshots/modules/12-aidr-overview.png) |
+| AiDR — Events | ![AiDR Events](docs/screenshots/modules/13-aidr-events.png) |
+| AiDR — Incidents | ![AiDR Incidents](docs/screenshots/modules/14-aidr-incidents.png) |
+| AiDR — Detections | ![AiDR Detections](docs/screenshots/modules/15-aidr-detections.png) |
+| AiDR — Response | ![AiDR Response](docs/screenshots/modules/16-aidr-response.png) |
+| AiDR — Firewall | ![AiDR Firewall](docs/screenshots/modules/17-aidr-firewall.png) |
+| Agent Team | ![Agent Team](docs/screenshots/modules/18-agent-team.png) |
+| AVDS Agents | ![AVDS Agents](docs/screenshots/modules/19-avds-agents.png) |
+| Reports | ![Reports](docs/screenshots/modules/20-reports.png) |
+| Settings | ![Settings](docs/screenshots/modules/21-settings.png) |
+
 ## Quickstart
 
 Recommended (app + PostgreSQL):

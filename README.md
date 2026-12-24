@@ -1,15 +1,47 @@
-# CivicShield — Water Resilience Security Demo
+# CivicShield — Defensive Security Platform
 
-**Live demo:** [https://civicshield-orcin.vercel.app](https://civicshield-orcin.vercel.app) — try the full app in your browser, no setup needed. (Demo data resets periodically on the hosted version.)
+**Live platform:** [https://84.12.76.63.sslip.io](https://84.12.76.63.sslip.io) — FastAPI + React + PostgreSQL with AI-driven detection and response (AiDR), live threat intelligence, and centrally managed AVDS endpoint agents.
 
-CivicShield is a demo security-operations app for a small community water
+**Legacy demo:** [https://civicshield-orcin.vercel.app](https://civicshield-orcin.vercel.app) — try the full app in your browser, no setup needed. (Demo data resets periodically on the hosted version.)
+
+CivicShield is a defensive security-operations platform for a community water
 utility: asset inventory, baseline assessments against 20 built-in rules,
-CVE findings with NVD advisories, AI-assisted remediation plans
-(Meta Muse Spark, with an offline template fallback), incident workflow,
-and backup/recovery readiness. All records are local; nothing touches
-production systems.
+CVE findings with live NVD/OSV/KEV/EPSS intelligence, AI-assisted remediation
+plans, incident workflow, backup/recovery readiness, an AiDR SIEM/XDR layer
+with correlation, YARA scanning, host firewall policy, and a signed endpoint
+agent fleet (AVDS). All records are local; the Live tenant contains only real
+assets and telemetry, while the Demo tenant remains a seeded fictional sandbox.
 
 ![Overview dashboard](civicshield/docs/screenshots/01-overview.png)
+
+## Module gallery
+
+Screenshots of every sidebar module from the live deployment. Full descriptions
+and images are in [`civicshield/docs/MODULES.md`](civicshield/docs/MODULES.md).
+
+| Module | Screenshot |
+| --- | --- |
+| Overview | ![Overview](civicshield/docs/screenshots/modules/01-overview.png) |
+| Infrastructure Map | ![Infrastructure Map](civicshield/docs/screenshots/modules/02-infrastructure-map.png) |
+| Assets | ![Assets](civicshield/docs/screenshots/modules/03-assets.png) |
+| Assessments | ![Assessments](civicshield/docs/screenshots/modules/04-assessments.png) |
+| Findings & Risk | ![Findings & Risk](civicshield/docs/screenshots/modules/05-findings.png) |
+| Attack Paths | ![Attack Paths](civicshield/docs/screenshots/modules/06-attack-paths.png) |
+| Incident Response | ![Incident Response](civicshield/docs/screenshots/modules/07-incident-response.png) |
+| Threat Intelligence | ![Threat Intelligence](civicshield/docs/screenshots/modules/08-threat-intelligence.png) |
+| Remediation | ![Remediation](civicshield/docs/screenshots/modules/09-remediation.png) |
+| Recovery | ![Recovery](civicshield/docs/screenshots/modules/10-recovery.png) |
+| AI Assistant | ![AI Assistant](civicshield/docs/screenshots/modules/11-ai-assistant.png) |
+| AiDR — Overview | ![AiDR Overview](civicshield/docs/screenshots/modules/12-aidr-overview.png) |
+| AiDR — Events | ![AiDR Events](civicshield/docs/screenshots/modules/13-aidr-events.png) |
+| AiDR — Incidents | ![AiDR Incidents](civicshield/docs/screenshots/modules/14-aidr-incidents.png) |
+| AiDR — Detections | ![AiDR Detections](civicshield/docs/screenshots/modules/15-aidr-detections.png) |
+| AiDR — Response | ![AiDR Response](civicshield/docs/screenshots/modules/16-aidr-response.png) |
+| AiDR — Firewall | ![AiDR Firewall](civicshield/docs/screenshots/modules/17-aidr-firewall.png) |
+| Agent Team | ![Agent Team](civicshield/docs/screenshots/modules/18-agent-team.png) |
+| AVDS Agents | ![AVDS Agents](civicshield/docs/screenshots/modules/19-avds-agents.png) |
+| Reports | ![Reports](civicshield/docs/screenshots/modules/20-reports.png) |
+| Settings | ![Settings](civicshield/docs/screenshots/modules/21-settings.png) |
 
 ## Screens
 
