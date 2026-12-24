@@ -11,12 +11,15 @@ SMS auth token, only boolean *_set flags. Saving a blank secret preserves it.
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
 import smtplib
 import ssl
 import threading
+import time
 import urllib.parse
 import urllib.request
 from email.message import EmailMessage
@@ -41,8 +44,11 @@ SMS_DEFAULTS: Dict[str, Any] = {
     "enabled": False, "provider": "twilio", "account_sid": "", "auth_token": "",
     "from_number": "", "to": [], "webhook_url": "",
 }
+WEBHOOK_DEFAULTS: Dict[str, Any] = {
+    "enabled": False, "url": "", "secret": "",
+}
 EVENT_DEFAULTS: Dict[str, bool] = {
-    "incident_created": True, "high_critical": True,
+    "incident_created": True, "incident_update": False, "high_critical": True,
     "pending_actions": True, "auto_actions": True,
 }
 
@@ -83,11 +89,12 @@ def _recipients(value: Any) -> List[str]:
 def _raw_settings(db: Session) -> Dict[str, Any]:
     email = {**EMAIL_DEFAULTS, **(governance.get_setting(db, "notifications.email", {}) or {})}
     sms = {**SMS_DEFAULTS, **(governance.get_setting(db, "notifications.sms", {}) or {})}
+    webhook = {**WEBHOOK_DEFAULTS, **(governance.get_setting(db, "notifications.webhook", {}) or {})}
     events = {**EVENT_DEFAULTS, **(governance.get_setting(db, "notifications.events", {}) or {})}
     email["to"] = _recipients(email.get("to"))
     sms["to"] = _recipients(sms.get("to"))
     events = {k: bool(events.get(k)) for k in EVENT_DEFAULTS}
-    return {"email": email, "sms": sms, "events": events}
+    return {"email": email, "sms": sms, "webhook": webhook, "events": events}
 
 
 def _email_ready(cfg: Dict[str, Any]) -> bool:
@@ -111,11 +118,15 @@ def public_settings(db: Session) -> Dict[str, Any]:
     sms = dict(raw["sms"])
     sms["auth_token_set"] = bool(sms.get("auth_token"))
     sms.pop("auth_token", None)
+    webhook = dict(raw["webhook"])
+    webhook["secret_set"] = bool(webhook.get("secret"))
+    webhook.pop("secret", None)
     return {
-        "email": email, "sms": sms, "events": raw["events"],
+        "email": email, "sms": sms, "webhook": webhook, "events": raw["events"],
         "configured": {
             "email": bool(raw["email"].get("enabled") and _email_ready(raw["email"])),
             "sms": bool(raw["sms"].get("enabled") and _sms_ready(raw["sms"])),
+            "webhook": bool(raw["webhook"].get("enabled") and str(raw["webhook"].get("url") or "").startswith(("http://", "https://"))),
         },
     }
 
@@ -155,10 +166,19 @@ def _validate_sms(sms: Dict[str, Any]) -> None:
             raise HTTPException(422, "enabled webhook SMS requires a http(s) webhook_url")
 
 
+def _validate_webhook(wh: Dict[str, Any]) -> None:
+    url = str(wh.get("url") or "").strip()
+    if url and not url.startswith(("http://", "https://")):
+        raise HTTPException(422, "webhook url must start with http:// or https://")
+    if wh.get("enabled") and not url:
+        raise HTTPException(422, "enabled webhook notifications require a url")
+
+
 def update_settings(db: Session, actor: str, patch: Dict[str, Any]) -> Dict[str, Any]:
     raw = _raw_settings(db)
     email = dict(raw["email"])
     sms = dict(raw["sms"])
+    webhook = dict(raw["webhook"])
     events = dict(raw["events"])
     if isinstance(patch.get("email"), dict):
         inc = patch["email"]
@@ -192,16 +212,29 @@ def update_settings(db: Session, actor: str, patch: Dict[str, Any]) -> Dict[str,
         elif inc.get("auth_token"):
             sms["auth_token"] = str(inc["auth_token"])
         _validate_sms(sms)
+    if isinstance(patch.get("webhook"), dict):
+        inc = patch["webhook"]
+        if "enabled" in inc:
+            webhook["enabled"] = bool(inc["enabled"])
+        if "url" in inc and inc["url"] is not None:
+            webhook["url"] = str(inc["url"]).strip()
+        if inc.get("clear_secret"):
+            webhook["secret"] = ""
+        elif inc.get("secret"):
+            webhook["secret"] = str(inc["secret"])
+        _validate_webhook(webhook)
     if isinstance(patch.get("events"), dict):
         for key in EVENT_DEFAULTS:
             if key in patch["events"]:
                 events[key] = bool(patch["events"][key])
     governance.set_setting(db, "notifications.email", email, actor)
     governance.set_setting(db, "notifications.sms", sms, actor)
+    governance.set_setting(db, "notifications.webhook", webhook, actor)
     governance.set_setting(db, "notifications.events", events, actor)
     _audit(db, actor, "notifications.settings.updated",
            f"email_enabled={email.get('enabled')} sms_enabled={sms.get('enabled')} "
-           f"provider={sms.get('provider')} events={','.join(k for k, v in events.items() if v)}")
+           f"webhook_enabled={webhook.get('enabled')} provider={sms.get('provider')} "
+           f"events={','.join(k for k, v in events.items() if v)}")
     return public_settings(db)
 
 
@@ -286,7 +319,35 @@ def send_sms(cfg: Dict[str, Any], message: str) -> Dict[str, Any]:
         return {"ok": False, "detail": f"{type(exc).__name__}: {str(exc)[:240]}"}
 
 
+def send_webhook(cfg: Dict[str, Any], event: str, subject: str, body: str,
+                 severity: str = "") -> Dict[str, Any]:
+    url = str(cfg.get("url") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        return {"ok": False, "detail": "webhook_not_configured"}
+    payload = {"source": "civicshield", "event": event, "subject": str(subject or "")[:300],
+               "body": str(body or "")[:6000], "severity": str(severity or ""),
+               "timestamp": time.time()}
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    headers = {"Content-Type": "application/json",
+               "User-Agent": "CivicShield-Webhook/1.0",
+               "X-CivicShield-Event": str(event or "")[:80]}
+    secret = str(cfg.get("secret") or "")
+    if secret:
+        sig = hmac.new(secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+        headers["X-CivicShield-Signature"] = f"sha256={sig}"
+    try:
+        req = urllib.request.Request(url, data=raw, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            if 200 <= resp.status < 300:
+                return {"ok": True, "detail": f"webhook HTTP {resp.status}"}
+            return {"ok": False, "detail": f"webhook returned HTTP {resp.status}"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "detail": f"{type(exc).__name__}: {str(exc)[:240]}"}
+
+
 def _should_send(events: Dict[str, bool], event: str, severity: str = "") -> bool:
+    if event == "incident_update":
+        return bool(events.get("incident_update") and str(severity).lower() in ("high", "critical"))
     if event == "incident_created":
         if events.get("incident_created"):
             return True
@@ -298,8 +359,9 @@ def _should_send(events: Dict[str, bool], event: str, severity: str = "") -> boo
     return False
 
 
-def _send_both(email_cfg: Dict[str, Any] | None, sms_cfg: Dict[str, Any] | None,
-               subject: str, body: str) -> None:
+def _send_all(email_cfg: Dict[str, Any] | None, sms_cfg: Dict[str, Any] | None,
+              webhook_cfg: Dict[str, Any] | None, event: str, subject: str,
+              body: str, severity: str = "") -> None:
     if email_cfg:
         try:
             send_email(email_cfg, subject, body)
@@ -310,10 +372,15 @@ def _send_both(email_cfg: Dict[str, Any] | None, sms_cfg: Dict[str, Any] | None,
             send_sms(sms_cfg, f"{subject}\n{body}"[:1200])
         except Exception:  # noqa: BLE001
             pass
+    if webhook_cfg:
+        try:
+            send_webhook(webhook_cfg, event, subject, body, severity=severity)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def dispatch(db: Session, event: str, subject: str, body: str, severity: str = "") -> bool:
-    """Queue email/SMS notifications for an AiDR event (best effort, non-blocking)."""
+    """Queue email/SMS/webhook notifications for an event (best effort, non-blocking)."""
     try:
         if os.getenv("CIVICSHIELD_NO_THREADS", "").lower() in ("1", "true", "yes"):
             return False
@@ -322,9 +389,10 @@ def dispatch(db: Session, event: str, subject: str, body: str, severity: str = "
             return False
         email_cfg = raw["email"] if raw["email"].get("enabled") and _email_ready(raw["email"]) else None
         sms_cfg = raw["sms"] if raw["sms"].get("enabled") and _sms_ready(raw["sms"]) else None
-        if not email_cfg and not sms_cfg:
+        webhook_cfg = raw["webhook"] if raw["webhook"].get("enabled") and str(raw["webhook"].get("url") or "").startswith(("http://", "https://")) else None
+        if not email_cfg and not sms_cfg and not webhook_cfg:
             return False
-        threading.Thread(target=_send_both, args=(email_cfg, sms_cfg, subject, body),
+        threading.Thread(target=_send_all, args=(email_cfg, sms_cfg, webhook_cfg, event, subject, body, severity),
                          daemon=True, name="cs-notify").start()
         return True
     except Exception:  # noqa: BLE001
@@ -355,14 +423,16 @@ def api_notifications_test(request: Request, body: NotificationTestIn,
                            db: Session = Depends(get_db)):
     actor = _actor(request)
     channel = str(body.channel or "").lower()
-    if channel not in ("email", "sms"):
-        raise HTTPException(422, "channel must be email or sms")
+    if channel not in ("email", "sms", "webhook"):
+        raise HTTPException(422, "channel must be email, sms or webhook")
     raw = _raw_settings(db)
     message = body.message.strip() or "CivicShield notification test — delivery is configured correctly."
     if channel == "email":
         res = send_email(raw["email"], "CivicShield email test", message)
-    else:
+    elif channel == "sms":
         res = send_sms(raw["sms"], message)
+    else:
+        res = send_webhook(raw["webhook"], "test", "CivicShield webhook test", message, severity="medium")
     _audit(db, actor, f"notifications.test.{channel}",
            f"ok={res.get('ok')} detail={str(res.get('detail') or '')[:300]}")
     return {"channel": channel, **res}

@@ -27,6 +27,7 @@ export default function Settings() {
   const [notifDenied, setNotifDenied] = useState(false);
   const [notifEmailPw, setNotifEmailPw] = useState('');
   const [notifSmsToken, setNotifSmsToken] = useState('');
+  const [notifWebhookSecret, setNotifWebhookSecret] = useState('');
   const [notifResult, setNotifResult] = useState<any>(null);
   const [syslog, setSyslog] = useState<any>(null);
   const [syslogDenied, setSyslogDenied] = useState(false);
@@ -152,6 +153,7 @@ export default function Settings() {
 
   const setNotifEmail = (patch: any) => setNotif((cur: any) => (cur ? { ...cur, email: { ...cur.email, ...patch } } : cur));
   const setNotifSms = (patch: any) => setNotif((cur: any) => (cur ? { ...cur, sms: { ...cur.sms, ...patch } } : cur));
+  const setNotifWebhook = (patch: any) => setNotif((cur: any) => (cur ? { ...cur, webhook: { ...cur.webhook, ...patch } } : cur));
   const toggleNotifEvent = (key: string, value: boolean) =>
     setNotif((cur: any) => (cur ? { ...cur, events: { ...(cur.events ?? {}), [key]: value } } : cur));
   const saveNotif = async () => {
@@ -160,16 +162,18 @@ export default function Settings() {
     try {
       const email = { ...notif.email };
       const sms = { ...notif.sms };
-      delete email.password_set; delete sms.auth_token_set;
+      const webhook = { ...(notif.webhook ?? {}) };
+      delete email.password_set; delete sms.auth_token_set; delete webhook.secret_set;
       if (notifEmailPw) email.password = notifEmailPw;
       if (notifSmsToken) sms.auth_token = notifSmsToken;
-      const d = await api.patch('/api/notifications/settings', { email, sms, events: notif.events ?? {} });
+      if (notifWebhookSecret) webhook.secret = notifWebhookSecret;
+      const d = await api.patch('/api/notifications/settings', { email, sms, webhook, events: notif.events ?? {} });
       setNotif(d);
-      setNotifEmailPw(''); setNotifSmsToken('');
+      setNotifEmailPw(''); setNotifSmsToken(''); setNotifWebhookSecret('');
       setNote('Notification settings saved.');
     } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
   };
-  const testNotif = async (channel: 'email' | 'sms') => {
+  const testNotif = async (channel: 'email' | 'sms' | 'webhook') => {
     if (busy) return;
     setErr(''); setNote(''); setBusy(`ntest-${channel}`); setNotifResult(null);
     try {
@@ -581,6 +585,35 @@ export default function Settings() {
 
             <div className="card grid min-w-0 gap-2 lg:col-span-2">
               <div className={`${cardHead}`}>
+                <Network size={15} className="text-slate-400" aria-hidden="true" />
+                <h2 className="text-[14px]">Webhook alerts</h2>
+                <span className="ml-auto"><Badge text={notif.configured?.webhook ? 'configured' : notif.webhook?.enabled ? 'incomplete' : 'off'} /></span>
+              </div>
+              <label className="flex items-center gap-2 text-[12.5px] text-slate-200">
+                <input type="checkbox" checked={!!notif.webhook?.enabled} onChange={(e) => setNotifWebhook({ enabled: e.target.checked })} aria-label="Enable webhook alerts" />
+                POST alert payloads to an HTTP webhook (SOAR, Slack relay, automation)
+              </label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Webhook URL
+                  <input className="input min-w-0 py-1.5" placeholder="https://hooks.example.org/civicshield" value={notif.webhook?.url ?? ''}
+                    onChange={(e) => setNotifWebhook({ url: e.target.value })} aria-label="Alert webhook URL" />
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Signing secret (HMAC-SHA256, optional)
+                  <input className="input min-w-0 py-1.5" type="password" autoComplete="new-password"
+                    placeholder={notif.webhook?.secret_set ? 'Saved — leave blank to keep' : 'Shared secret'}
+                    value={notifWebhookSecret} onChange={(e) => setNotifWebhookSecret(e.target.value)} aria-label="Webhook signing secret" />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" className="btn-sec" onClick={() => testNotif('webhook')} disabled={!!busy}>
+                  {busy === 'ntest-webhook' ? 'Sending…' : 'Test webhook'}
+                </button>
+                <span className="text-[11px] text-slate-500">Payload: JSON {'{source, event, subject, body, severity, timestamp}'} · headers <span className="font-mono">X-CivicShield-Event</span> and <span className="font-mono">X-CivicShield-Signature</span>.</span>
+              </div>
+            </div>
+
+            <div className="card grid min-w-0 gap-2 lg:col-span-2">
+              <div className={`${cardHead}`}>
                 <Bell size={15} className="text-slate-400" aria-hidden="true" />
                 <h2 className="text-[14px]">Notify me when</h2>
               </div>
@@ -588,6 +621,7 @@ export default function Settings() {
                 {[
                   ['incident_created', 'New incident created'],
                   ['high_critical', 'High / critical incidents'],
+                  ['incident_update', 'War room updates (new high/critical events)'],
                   ['pending_actions', 'Response actions awaiting approval'],
                   ['auto_actions', 'AI auto-executed actions'],
                 ].map(([key, label]) => (
@@ -606,7 +640,7 @@ export default function Settings() {
               </div>
               {notifResult && (
                 <div role="status" className={`rounded-md border px-2.5 py-2 text-[12px] ${notifResult.ok ? 'border-emerald-500/30 bg-emerald-500/[0.06] text-emerald-200' : 'border-rose-500/30 bg-rose-500/[0.06] text-rose-200'}`}>
-                  {notifResult.channel === 'email' ? 'Email' : 'SMS'} test: {notifResult.ok ? 'sent' : 'failed'} — {notifResult.detail}
+                  {notifResult.channel === 'email' ? 'Email' : notifResult.channel === 'sms' ? 'SMS' : 'Webhook'} test: {notifResult.ok ? 'sent' : 'failed'} — {notifResult.detail}
                 </div>
               )}
             </div>

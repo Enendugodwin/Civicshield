@@ -131,6 +131,11 @@ export default function AIAssistant() {
   const [warHandoffOpen, setWarHandoffOpen] = useState(false);
   const [warHandoffBusy, setWarHandoffBusy] = useState(false);
   const [warHandoffCopied, setWarHandoffCopied] = useState(false);
+  const warClientRef = useRef<string>(`war-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`);
+  const warSeenIdsRef = useRef<Set<number>>(new Set());
+  const [warPresence, setWarPresence] = useState<any[]>([]);
+  const [warAlert, setWarAlert] = useState('');
+  const [warAlertTone, setWarAlertTone] = useState<'info' | 'critical'>('info');
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -233,6 +238,59 @@ export default function AIAssistant() {
     if (!full) throw new Error('empty stream');
     return { full, meta };
   };
+
+  const streamWarRoom = useCallback(async (id: number, signal: AbortSignal,
+    onSnapshot: (payload: any) => void): Promise<void> => {
+    const headers: Record<string, string> = {
+      'X-Tenant': localStorage.getItem('cs_tenant') ?? 'live',
+      'X-Role': localStorage.getItem('cs_role') ?? 'admin',
+      'X-War-Client': warClientRef.current,
+    };
+    const tok = localStorage.getItem('cs_token');
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+    const res = await fetch(`/api/incidents/${id}/stream`, { signal, headers });
+    if (!res.ok || !res.body) throw new Error(`${res.status} ${res.statusText}`);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const frames = buf.split('\n\n');
+      buf = frames.pop() ?? '';
+      for (const frame of frames) {
+        const lines = frame.split('\n').filter((l) => l.startsWith('data:'));
+        if (!lines.length) continue;
+        try {
+          const data = JSON.parse(lines.map((l) => l.slice(5).trim()).join('\n'));
+          if (data?.incident) onSnapshot(data);
+        } catch { /* ignore partial frames */ }
+      }
+    }
+  }, []);
+
+  const handleWarSnapshot = useCallback((payload: any) => {
+    const d = payload?.incident;
+    if (!d) return;
+    const events = Array.isArray(d.ai_events) ? d.ai_events : [];
+    const prev = warSeenIdsRef.current;
+    const fresh = prev.size ? events.filter((e: any) => !prev.has(e.id)) : [];
+    if (fresh.length) {
+      const high = fresh.some((e: any) => ['high', 'critical'].includes(String(e.severity || '').toLowerCase()));
+      setWarAlert(`${fresh.length} new correlated event${fresh.length === 1 ? '' : 's'} arrived${high ? ' (high/critical)' : ''}.`);
+      setWarAlertTone(high ? 'critical' : 'info');
+    }
+    warSeenIdsRef.current = new Set(events.map((e: any) => e.id));
+    setWarDetail(d);
+    setWarUpdatedAt(Date.now());
+    setWarIncidents((list) => list.map((x: any) => x.id === d.id ? {
+      ...x, title: d.title, status: d.status, severity: d.severity, ai_status: d.ai_status,
+      last_event_at: d.last_event_at ?? x.last_event_at, affected_hosts: d.affected_hosts ?? x.affected_hosts,
+    } : x));
+    if (Array.isArray(payload.presence)) setWarPresence(payload.presence);
+    if (payload.settings) setWarSettings(payload.settings);
+  }, []);
 
   const send = async (text: string) => {
     const body = (text ?? '').trim();
@@ -429,6 +487,7 @@ export default function AIAssistant() {
     let cancelled = false;
     setWarDetail(null); setWarNotice(''); setWarNotes(''); setMsgs([]); setGone(false); setErr('');
     setWarHandoff(null); setWarHandoffOpen(false); setWarHandoffCopied(false);
+    setWarPresence([]); setWarAlert(''); warSeenIdsRef.current = new Set();
     loadWarDetail(warIncidentId, false);
     loadWarReadiness();
     (async () => {
@@ -456,12 +515,19 @@ export default function AIAssistant() {
 
   useEffect(() => {
     if (mode !== 'war' || !warIncidentId || !warLive) return;
-    const timer = window.setInterval(() => {
-      loadWarDetail(warIncidentId, true);
-      loadWarIncidents();
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [mode, warIncidentId, warLive, loadWarDetail, loadWarIncidents]);
+    const ac = new AbortController();
+    let retry: number | undefined;
+    const connect = async () => {
+      try {
+        await streamWarRoom(warIncidentId, ac.signal, handleWarSnapshot);
+      } catch {
+        if (ac.signal.aborted) return;
+        retry = window.setTimeout(() => { if (!ac.signal.aborted) connect(); }, 3000);
+      }
+    };
+    connect();
+    return () => { ac.abort(); if (retry) window.clearTimeout(retry); };
+  }, [mode, warIncidentId, warLive, streamWarRoom, handleWarSnapshot]);
 
   useEffect(() => {
     if (mode !== 'war' || !warIncidentId) return;
@@ -943,6 +1009,13 @@ export default function AIAssistant() {
 
       {mode === 'war' && (
         <div className="grid min-w-0 gap-3">
+          {warAlert && (
+            <div role="alert" className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px] ${warAlertTone === 'critical' ? 'border-rose-400/60 bg-rose-500/10 text-rose-100' : 'border-amber-400/40 bg-amber-400/[0.07] text-amber-100'}`}>
+              <ShieldAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 flex-1 break-words">{warAlert}</span>
+              <button type="button" className="btn-sec !min-h-[28px] !px-2 !py-0.5 text-[11px]" onClick={() => setWarAlert('')}>Dismiss</button>
+            </div>
+          )}
           {warNotice && (
             <div role="status" className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/[0.07] px-3 py-2 text-[12.5px] text-emerald-200">
               <Check size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -963,7 +1036,7 @@ export default function AIAssistant() {
                 ) : (
                   <span className="badge border border-line/60 text-slate-400">Mode: {warSettings?.mode_short || warSettings?.mode || 'moderate'}</span>
                 )}
-                <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => setWarLive((v) => !v)} aria-pressed={warLive} title={warLive ? 'Pause live refresh' : 'Resume live refresh'}>
+                <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => setWarLive((v) => !v)} aria-pressed={warLive} title={warLive ? 'Pause live updates' : 'Resume live updates'}>
                   {warLive ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />} {warLive ? 'Live' : 'Paused'}
                 </button>
                 <button type="button" className="btn-sec !min-h-[32px] !px-2 !py-1" onClick={() => { if (warIncidentId) { loadWarDetail(warIncidentId); loadWarReadiness(); } }} aria-label="Refresh incident"><RefreshCw size={12} aria-hidden="true" /></button>
@@ -1006,10 +1079,25 @@ export default function AIAssistant() {
                 <span>Commander: <span className="text-slate-300">{warDetail.commander || 'unassigned'}</span></span>
                 <span>{warDetail.affected_hosts?.length ? <>Hosts: <span className="font-mono text-slate-300">{warDetail.affected_hosts.join(', ')}</span></> : 'No hosts identified'}</span>
                 <span>{warDetail.ai_events?.length ?? 0} event(s) · {warDetail.events?.length ?? 0} timeline entr{(warDetail.events?.length ?? 0) === 1 ? 'y' : 'ies'}</span>
-                <span className="ml-auto">{warUpdatedAt ? `Updated ${new Date(warUpdatedAt).toLocaleTimeString()}` : ''}{warLive ? ' · auto-refresh 5s' : ' · paused'}</span>
+                <span className="ml-auto">{warUpdatedAt ? `Updated ${new Date(warUpdatedAt).toLocaleTimeString()}` : ''}{warLive ? ' · live push' : ' · paused'}</span>
               </div>
             )}
           </div>
+
+          {warPresence.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500" aria-label="Responders online">
+              <span className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-wide text-slate-500">
+                <ShieldCheck size={11} aria-hidden="true" /> Responders
+              </span>
+              {warPresence.map((p: any) => (
+                <span key={p.client_id} className="inline-flex items-center gap-1.5 rounded-full border border-line/60 bg-white/[0.03] px-2 py-0.5 text-slate-300">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+                  {p.username || 'responder'}{p.client_id === warClientRef.current ? ' (you)' : ''}
+                  {p.role && p.role !== 'admin' ? <span className="text-slate-500">· {p.role}</span> : null}
+                </span>
+              ))}
+            </div>
+          )}
 
           {warReadiness && (
             <div className="grid gap-2 rounded-lg border border-line/60 bg-white/[0.02] p-2.5">

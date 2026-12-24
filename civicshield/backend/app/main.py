@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+import threading
 import uuid
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -1147,6 +1148,144 @@ def api_incident_detail(iid: int, db: Session = Depends(get_db)):
             "ai_events": [aidr_service.serialize_event(e) for e in aidr_events],
             "reviews": [aidr_service.serialize_review(r) for r in reviews],
             "actions": [aidr_service.serialize_action(a) for a in actions]}
+
+
+_WAR_PRESENCE: dict = {}
+_WAR_PRESENCE_LOCK = threading.Lock()
+
+
+def _war_presence_join(iid: int, client_id: str, username: str, role: str) -> None:
+    now = time.time()
+    with _WAR_PRESENCE_LOCK:
+        bucket = _WAR_PRESENCE.setdefault(int(iid), {})
+        bucket[client_id] = {"client_id": client_id, "username": username or "responder",
+                             "role": role or "viewer", "joined_at": now, "last_seen": now}
+
+
+def _war_presence_touch(iid: int, client_id: str) -> None:
+    with _WAR_PRESENCE_LOCK:
+        entry = _WAR_PRESENCE.get(int(iid), {}).get(client_id)
+        if entry is not None:
+            entry["last_seen"] = time.time()
+
+
+def _war_presence_leave(iid: int, client_id: str) -> None:
+    with _WAR_PRESENCE_LOCK:
+        bucket = _WAR_PRESENCE.get(int(iid))
+        if bucket is not None:
+            bucket.pop(client_id, None)
+            if not bucket:
+                _WAR_PRESENCE.pop(int(iid), None)
+
+
+def _war_presence_snapshot(iid: int, ttl: float = 12.0) -> list:
+    now = time.time()
+    out = []
+    with _WAR_PRESENCE_LOCK:
+        bucket = _WAR_PRESENCE.get(int(iid), {})
+        for cid in [c for c, e in bucket.items() if now - float(e.get("last_seen") or 0) > ttl]:
+            bucket.pop(cid, None)
+        for e in bucket.values():
+            out.append({"client_id": e.get("client_id"), "username": e.get("username"),
+                        "role": e.get("role"), "joined_at": e.get("joined_at")})
+    out.sort(key=lambda e: (e.get("joined_at") or 0, e.get("username") or ""))
+    return out
+
+
+def _war_signature(db: Session, iid: int):
+    from app.aidr.models import AiDRReview, ResponseAction, SecurityEvent
+    from app.models.models import IncidentEvent
+    inc = db.query(Incident).filter(Incident.id == iid).first()
+    if inc is None:
+        return None
+    ec = db.query(func.count(IncidentEvent.id)).filter(IncidentEvent.incident_id == iid).scalar() or 0
+    et = db.query(func.max(IncidentEvent.ts)).filter(IncidentEvent.incident_id == iid).scalar() or 0
+    acts = tuple(db.query(ResponseAction.id, ResponseAction.status)
+                 .filter(ResponseAction.incident_id == iid).order_by(ResponseAction.id).all())
+    reviews = db.query(func.count(AiDRReview.id)).filter(AiDRReview.incident_id == iid).scalar() or 0
+    se = db.query(func.count(SecurityEvent.id)).filter(SecurityEvent.incident_id == iid).scalar() or 0
+    st = db.query(func.max(SecurityEvent.ts)).filter(SecurityEvent.incident_id == iid).scalar() or 0
+    return (inc.status, inc.severity, inc.ai_status, inc.updated_at, inc.event_count,
+            inc.commander, inc.assignee, inc.title, ec, et, acts, reviews, se, st)
+
+
+@app.get("/api/incidents/{iid}/stream")
+async def api_incident_stream(iid: int, request: Request,
+                              authorization: str | None = Header(default=None),
+                              x_role: str | None = Header(default=None),
+                              x_tenant: str | None = Header(default=None)):
+    """Server-Sent Events: live incident detail + responder presence for War Room."""
+    from fastapi.responses import StreamingResponse
+    import asyncio
+    import uuid as _uuid
+
+    role = role_of(authorization, x_role)
+    require_role("viewer", role)
+    actor = governance.actor_of(authorization, x_role, request.headers.get("x-user"))
+    client_id = (request.headers.get("x-war-client") or f"war-{_uuid.uuid4().hex[:12]}")[:80]
+    db0 = SessionLocal()
+    try:
+        if db0.get(Incident, iid) is None:
+            raise HTTPException(404, "incident not found")
+    finally:
+        db0.close()
+    tenant = (x_tenant or "live").strip() or "live"
+
+    async def gen():
+        tok = None
+        try:
+            from app import tenants as _tenants
+            tok = _tenants.set_tenant(tenant)
+        except Exception:  # noqa: BLE001
+            tok = None
+        _war_presence_join(iid, client_id, actor, role)
+        last_sig = None
+        last_emit = 0.0
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                now = time.time()
+                _war_presence_touch(iid, client_id)
+                presence = _war_presence_snapshot(iid)
+                db = SessionLocal()
+                try:
+                    sig = _war_signature(db, iid)
+                    if sig is None:
+                        yield f"event: gone\ndata: {json.dumps({'incident_id': iid, 'gone': True})}\n\n"
+                        break
+                    full_sig = (sig, tuple((p["client_id"], p["username"], p["role"]) for p in presence))
+                    if full_sig != last_sig or now - last_emit >= 15:
+                        detail = api_incident_detail(iid, db)
+                        st = aidr_service.get_settings(db)
+                        settings = {k: st.get(k) for k in (
+                            "mode", "mode_short", "mode_label", "mode_tone", "high_alert",
+                            "auto_approve_enabled", "auto_approve_actions", "auto_approve_min_severity")}
+                        payload = {"incident": detail, "presence": presence,
+                                   "client_id": client_id, "settings": settings, "ts": now}
+                        yield f"event: snapshot\ndata: {json.dumps(payload, default=str)}\n\n"
+                        last_sig = full_sig
+                        last_emit = now
+                except Exception as exc:  # noqa: BLE001
+                    try:
+                        yield f"event: error\ndata: {json.dumps({'detail': str(exc)[:200]})}\n\n"
+                    except Exception:  # noqa: BLE001
+                        pass
+                finally:
+                    db.close()
+                await asyncio.sleep(1.2)
+        finally:
+            _war_presence_leave(iid, client_id)
+            if tok is not None:
+                try:
+                    from app import tenants as _tenants
+                    _tenants.reset_tenant(tok)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform",
+                                      "X-Accel-Buffering": "no", "Connection": "keep-alive"})
 
 
 class IncidentPatch(BaseModel):

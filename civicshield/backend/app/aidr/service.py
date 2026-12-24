@@ -1066,6 +1066,22 @@ def _upsert_incident(db: Session, ev: SecurityEvent, dedupe_key: str, title: str
             inc.severity = severity
             db.add(IncidentEvent(incident_id=inc.id, kind="interpretation",
                                  detail=f"AiDR escalated severity to {severity} after a new correlated event."))
+        if _rank(severity) >= _rank("high"):
+            try:
+                from app import notifications, syslog_service
+                host_for_msg = ev.hostname or ev.agent_id or ev.source or "unknown"
+                subject = (f"[CivicShield] Incident #{inc.id} update ({str(severity).upper()}): "
+                           f"{ev.action or ev.category or 'new event'} on {host_for_msg}")
+                body = (f"New {severity} activity in incident #{inc.id}: {inc.title}\n"
+                        f"Host: {host_for_msg}\nEvent: {(ev.message or ev.action or '')[:600]}")
+                notifications.dispatch(db, "incident_update", subject, body, severity=severity)
+                syslog_service.forward(
+                    db, "incident",
+                    f"incident #{inc.id} update severity={severity} host={host_for_msg} "
+                    f"event={(ev.message or ev.action or '')[:300]}",
+                    severity=severity, hostname=host_for_msg)
+            except Exception:  # noqa: BLE001
+                pass
     ev.incident_id = inc.id
     if created:
         _propose_for_event(db, inc, ev, actor=actor)
