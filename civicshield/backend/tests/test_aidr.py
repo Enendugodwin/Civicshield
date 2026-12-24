@@ -412,3 +412,36 @@ def test_artex_detection_pack_rules_and_correlation():
                             json={"yara_scan_interval_seconds": 5}).status_code == 422
     finally:
         _restore_settings(original)
+
+
+def test_rule_tagged_event_auto_creates_incident():
+    """Any event tagged with a detection rule auto-creates an incident even at low severity."""
+    now = time.time()
+    res = client.post("/api/aidr/events/ingest", headers=OPERATOR, json={"events": [{
+        "ts": now, "source": "custom-sensor", "category": "detection",
+        "severity": "low", "rule_id": "DR-TEST-1", "rule_name": "TEST_Rule_Match",
+        "message": "sensor reported a rule hit", "hostname": "sensor-host",
+    }]})
+    assert res.status_code == 201, res.text
+    assert res.json()["incidents_created"] == 1
+    incs = [i for i in client.get("/api/incidents", headers=VIEWER).json()
+            if i.get("source") == "aidr" and "TEST_Rule_Match" in (i.get("title") or "")]
+    assert incs and incs[0]["severity"] == "high"
+    assert incs[0]["category"] == "detection"
+
+
+def test_yara_match_counters_reconcile_with_events():
+    db = SessionLocal()
+    try:
+        service.seed_builtin_yara(db)
+        rule = db.query(YaraRule).filter(YaraRule.name == "AIDR_ARTEX_Agent_Strings").first()
+        assert rule is not None
+        rule.match_count = 7
+        rule.last_matched_at = time.time()
+        db.commit()
+        # No live match events in this test fixture -> counters reset to zero.
+        assert service.reconcile_yara_match_counts(db) >= 1
+        db.refresh(rule)
+        assert rule.match_count == 0 and rule.last_matched_at == 0
+    finally:
+        db.close()

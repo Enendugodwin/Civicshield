@@ -1245,7 +1245,7 @@ export default function AiDR() {
             <div className="card grid min-w-0 gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-[13px] font-semibold text-slate-100">YARA rules ({yaraRules.length})</h3>
-                <span className="text-[11px] text-slate-500">Scanned on hosts by the AVDS agent (pure-Python YARA-subset engine)</span>
+                <span className="text-[11px] text-slate-500">Scanned on hosts by the AVDS agent (pure-Python YARA-subset engine) · every rule match auto-creates an incident</span>
                 <button className="btn ml-auto" onClick={() => { setYaraEditor({ name: '', description: '', severity: 'high', tags: '', source: 'rule NewRule {\n  meta:\n    severity = "high"\n  strings:\n    $a = "suspicious_string"\n  condition:\n    $a\n}', enabled: true }); setYaraTest(null); setYaraSample(''); }}>
                   <Plus size={13} aria-hidden="true" /> New rule
                 </button>

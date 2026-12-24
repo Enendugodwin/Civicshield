@@ -434,6 +434,28 @@ def seed_builtin_yara(db: Session) -> int:
     return added
 
 
+def reconcile_yara_match_counts(db: Session) -> int:
+    """Recompute YARA match counters from retained match events.
+
+    Keeps the rule list truthful after event pruning or cleanup so a rule never
+    shows matches without the corresponding incident/event history.
+    """
+    rows = (db.query(SecurityEvent.rule_name, func.count(SecurityEvent.id), func.max(SecurityEvent.ts))
+            .filter(or_(SecurityEvent.source == "yara", SecurityEvent.category == "yara"))
+            .group_by(SecurityEvent.rule_name).all())
+    counts = {str(name or ""): (int(cnt or 0), float(last or 0.0)) for name, cnt, last in rows}
+    changed = 0
+    for rule in db.query(YaraRule).all():
+        cnt, last = counts.get(str(rule.name or ""), (0, 0.0))
+        if int(rule.match_count or 0) != cnt or abs(float(rule.last_matched_at or 0) - last) > 0.001:
+            rule.match_count = cnt
+            rule.last_matched_at = last
+            changed += 1
+    if changed:
+        db.commit()
+    return changed
+
+
 # ---------------------------------------------------------------------------
 # Event normalization + ingestion
 # ---------------------------------------------------------------------------
@@ -1130,6 +1152,17 @@ def correlate_events(db: Session, rows: List[SecurityEvent], actor: str = "aidr"
                 inc = _upsert_incident(db, ev, f"login_after_fail:{ev.agent_id}:{ev.src_ip}",
                                        f"Login after {fails} failed attempts on {host} from {ev.src_ip}",
                                        "high", "auth", actor)
+        # Any event explicitly tagged with a detection rule id/name auto-creates
+        # an incident, even when its raw severity was below high.
+        if inc is None and (ev.rule_id or ev.rule_name):
+            rule_label = (ev.rule_id or ev.rule_name or "rule").strip()[:120]
+            ident = ev.file_path or ev.src_ip or ev.username or ev.process or ev.action or "event"
+            label = rule_label + (f" ({ev.rule_name})" if ev.rule_name and ev.rule_name != rule_label else "")
+            inc = _upsert_incident(
+                db, ev, f"rule:{rule_label}:{ev.agent_id}:{ident}",
+                f"Detection rule {label} matched on {host}",
+                sev if _rank(sev) >= _rank("high") else "high",
+                ev.category or "detection_rule", actor)
         if inc is None and _rank(sev) >= _rank("high"):
             inc = _upsert_incident(
                 db, ev, f"event:{ev.source}:{ev.action or ev.category}:{ev.agent_id}:{ev.rule_name or ev.username or ev.file_path}",
@@ -2362,6 +2395,7 @@ def _worker_tick(db: Session) -> None:
             try:
                 db.query(SecurityEvent).filter(SecurityEvent.ts < cutoff).delete(synchronize_session=False)
                 db.query(AiDRFirewallSnapshot).filter(AiDRFirewallSnapshot.collected_at < cutoff).delete(synchronize_session=False)
+                reconcile_yara_match_counts(db)
             except Exception:  # noqa: BLE001
                 db.rollback()
         governance.set_setting(db, "aidr.last_prune", now, "aidr-worker")
