@@ -6,10 +6,12 @@ import { Badge, Err, Page } from '../components/ui';
 
 const SUGGESTIONS = [
   'Give me an overview of my environment.',
+  'What are the top EPSS vulnerabilities?',
+  'Is threat intelligence up to date?',
+  'Show recent security events.',
+  'Show pending response actions.',
+  'What firewall rules are on my hosts?',
   'Which assets require attention?',
-  'Show me the latest critical findings.',
-  'What threats affect my assets?',
-  'Is recovery ready? Show the last run.',
   'What can I ask you to do?',
 ];
 
@@ -379,8 +381,9 @@ export default function AIAssistant() {
               <div className="grid gap-3 py-6 text-center">
                 <Bot size={28} className="mx-auto text-accent-soft" aria-hidden="true" />
                 <p className="mx-auto max-w-[34rem] text-[13px] text-slate-300">
-                  Hello! I&apos;m your AI assistant. I can help you understand your environment,
-                  investigate assets, analyze activity, and perform authorized tasks.
+                  Hello! I&apos;m your AI assistant. I can investigate assets, review AiDR security events,
+                  triage incidents, check threat feed freshness and EPSS risk, inspect firewall rules and
+                  response actions, and queue approved tasks like YARA scans or event collection.
                 </p>
                 <div className="mx-auto grid w-full max-w-[34rem] gap-1.5 sm:grid-cols-2">
                   {SUGGESTIONS.map((s) => (
@@ -444,7 +447,7 @@ export default function AIAssistant() {
             )}
             <div className="flex items-end gap-1.5">
               <textarea ref={inputRef} className="input max-h-36 min-h-[38px] min-w-0 flex-1 resize-none" rows={1}
-                placeholder={gone ? 'Conversation expired — start a new chat' : 'Ask about assets, findings, incidents, threats, recovery… (Ctrl+K to focus)'}
+                placeholder={gone ? 'Conversation expired — start a new chat' : 'Ask about assets, findings, security events, incidents, threats/EPSS, firewall, YARA… (Ctrl+K to focus)'}
                 aria-label="Message the assistant" disabled={gone}
                 value={input}
                 onChange={(e) => { setInput(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${Math.min(e.target.scrollHeight, 144)}px`; }}

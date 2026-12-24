@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page, download } from '../components/ui';
 
@@ -20,6 +20,9 @@ export default function Incidents() {
   const [evText, setEvText] = useState('');
   const [linkFid, setLinkFid] = useState('');
   const [done, setDone] = useState<Record<string, boolean>>({});
+  const [sevFilter, setSevFilter] = useState('all');
+  const [hostFilter, setHostFilter] = useState('all');
+  const [showNew, setShowNew] = useState(false);
 
   const load = () => {
     api.get('/api/incidents').then((d: any) => setItems(d.items ?? d ?? [])).catch((e) => setErr(String(e))).finally(() => setLoading(false));
@@ -37,7 +40,7 @@ export default function Incidents() {
     catch (e: any) { setErr(String(e)); } finally { setSummarizing(false); }
   };
   const create = async () => {
-    try { await api.post('/api/incidents', { title, severity: sev, commander }); setTitle(''); setCommander(''); load(); } catch (e: any) { setErr(String(e)); }
+    try { await api.post('/api/incidents', { title, severity: sev, commander }); setTitle(''); setCommander(''); setShowNew(false); load(); } catch (e: any) { setErr(String(e)); }
   };
   const assignCommander = async () => {
     if (!sel || !commander) return;
@@ -78,27 +81,64 @@ export default function Incidents() {
     catch (e: any) { setErr(String(e)); }
   };
 
+  const allHosts = useMemo(() => {
+    const set = new Set<string>();
+    for (const x of items) for (const h of (x.affected_hosts ?? [])) if (h) set.add(String(h));
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [items]);
+  const filteredItems = useMemo(() => items.filter((x) => {
+    if (sevFilter !== 'all' && String(x.severity ?? 'medium').toLowerCase() !== sevFilter) return false;
+    if (hostFilter !== 'all' && !(x.affected_hosts ?? []).map(String).includes(hostFilter)) return false;
+    return true;
+  }), [items, sevFilter, hostFilter]);
+
   return (
     <Page title="Incident Response" crumb="CivicShield / Resilience / Incidents"
-      actions={<span className="text-[11px] text-slate-500">{items.length} incidents</span>}>
+      actions={<span className="text-[11px] text-slate-500">{filteredItems.length} of {items.length} incidents</span>}>
       {err && <Err msg={err} />}
-      <div className="card grid sm:grid-cols-[1fr_140px_180px_auto] gap-2">
-        <input className="input" placeholder="New incident title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="New incident title" />
-        <select className="input" value={sev} onChange={(e) => setSev(e.target.value)} aria-label="Severity">
-          <option value="critical">critical</option><option value="high">high</option><option value="medium">medium</option><option value="low">low</option>
-        </select>
-        <input className="input" placeholder="Commander (optional)" value={commander} onChange={(e) => setCommander(e.target.value)} aria-label="Commander" />
-        <button className="btn" onClick={create} disabled={!title}>Create</button>
+      <div className="card grid min-w-0 gap-2">
+        <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+          <label className="grid min-w-0 gap-1 text-[11px] text-slate-500">Severity
+            <select className="input min-w-0" value={sevFilter} onChange={(e) => setSevFilter(e.target.value)} aria-label="Severity">
+              <option value="all">All</option>
+              <option value="critical">critical</option><option value="high">high</option><option value="medium">medium</option><option value="low">low</option>
+            </select>
+          </label>
+          <label className="grid min-w-0 gap-1 text-[11px] text-slate-500">Affected host
+            <select className="input min-w-0" value={hostFilter} onChange={(e) => setHostFilter(e.target.value)} aria-label="Affected host">
+              <option value="all">All affected hosts</option>
+              {allHosts.map((h) => <option key={h} value={h}>{h}</option>)}
+            </select>
+          </label>
+          <button className="btn w-full sm:w-auto" onClick={() => setShowNew((v) => !v)} aria-expanded={showNew}>
+            {showNew ? 'Cancel' : '+ New incident'}
+          </button>
+        </div>
+        {showNew && (
+          <div className="grid gap-2 border-t border-line/60 pt-2 sm:grid-cols-[1fr_140px_180px_auto]">
+            <input className="input" placeholder="New incident title" value={title} onChange={(e) => setTitle(e.target.value)} aria-label="New incident title" />
+            <select className="input" value={sev} onChange={(e) => setSev(e.target.value)} aria-label="New incident severity">
+              <option value="critical">critical</option><option value="high">high</option><option value="medium">medium</option><option value="low">low</option>
+            </select>
+            <input className="input" placeholder="Commander (optional)" value={commander} onChange={(e) => setCommander(e.target.value)} aria-label="Commander" />
+            <button className="btn" onClick={create} disabled={!title}>Create</button>
+          </div>
+        )}
+        <div className="text-[11px] text-slate-500">
+          Showing {filteredItems.length} of {items.length} incident{items.length === 1 ? '' : 's'}
+          {allHosts.length > 0 ? ` · affected hosts: ${allHosts.join(', ')}` : ' · no affected hosts recorded'}
+        </div>
       </div>
       <div className="grid lg:grid-cols-[280px_1fr] gap-2 items-start">
         <div className="grid gap-2">
-          {loading ? <Loading msg="Loading incidents" /> : items.length === 0 ? <Empty msg="No incidents recorded." /> : items.map((x: any) => (
+          {loading ? <Loading msg="Loading incidents" /> : items.length === 0 ? <Empty msg="No incidents recorded." /> : filteredItems.length === 0 ? <Empty msg="No incidents match these filters." /> : filteredItems.map((x: any) => (
             <button key={x.id} onClick={() => open(x.id)}
               className={`card text-left min-w-0 w-full ${sel === x.id ? '!border-emerald-400' : ''}`}>
               <div className="flex items-center gap-2 min-w-0"><span className="text-slate-500 text-[12px] shrink-0">#{x.id}</span>
                 <span className="font-semibold text-slate-100 truncate min-w-0">{x.title}</span></div>
               <div className="mt-1 flex gap-1 flex-wrap"><Badge text={String(detail?.id === x.id ? detail.status : x.status)} />
                 <Badge text={String(x.severity ?? 'medium')} />
+                {(x.affected_hosts ?? []).length > 0 && <span className="w-full truncate text-[10px] text-slate-500" title={(x.affected_hosts ?? []).join(', ')}>Hosts: {(x.affected_hosts ?? []).join(', ')}</span>}
                 {(detail?.id === x.id ? detail.commander : x.commander) && <span className="text-[10px] text-slate-500">· {(detail?.id === x.id ? detail.commander : x.commander)}</span>}</div>
             </button>
           ))}
@@ -110,6 +150,7 @@ export default function Incidents() {
               <Badge text={String(detail.status)} />
               <Badge text={String(detail.severity ?? 'medium')} />
               <span className="text-[11px] text-slate-500">Commander: {detail.commander || 'unassigned'}</span>
+              {(detail.affected_hosts ?? []).length > 0 && <span className="text-[11px] text-slate-500">Affected hosts: {(detail.affected_hosts ?? []).join(', ')}</span>}
               <span className="ml-auto flex gap-2 flex-wrap">
                 {['open', 'contained', 'resolved'].map((s) => (
                   <button key={s} className="btn-sec" disabled={detail.status === s} onClick={() => setStatus(s)}>{s}</button>

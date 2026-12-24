@@ -1011,6 +1011,62 @@ class IncidentIn(BaseModel):
     commander: str = Field(default="", max_length=120)
 
 
+def _incident_hosts_for(db: Session, incident_ids: list) -> dict:
+    """Resolve affected host labels for incidents from events, findings and text."""
+    from app.aidr.models import SecurityEvent
+    from app.models.models import IncidentFindingLink as _Link
+    ids = [int(i) for i in incident_ids if i is not None]
+    if not ids:
+        return {}
+    assets = {str(a.id): a for a in db.query(Asset).filter(Asset.retired == 0).all()}
+    out: dict = {}
+
+    def _add(iid, aid="", hostname=""):
+        aid_s = str(aid or "")
+        asset = assets.get(aid_s)
+        label = ((asset.hostname or asset.name) if asset is not None else (hostname or ""))
+        if not label and aid_s:
+            label = asset.name if asset is not None else f"asset #{aid_s}"
+        label = str(label or "").strip()
+        if label:
+            out.setdefault(int(iid), set()).add(label)
+
+    try:
+        for iid, aid, host in (db.query(SecurityEvent.incident_id, SecurityEvent.asset_id, SecurityEvent.hostname)
+                               .filter(SecurityEvent.incident_id.in_(ids)).all()):
+            _add(iid, aid, host)
+    except Exception:
+        pass
+    try:
+        rows = (db.query(_Link.incident_id, Finding.asset_id)
+                .join(Finding, Finding.id == _Link.finding_id)
+                .filter(_Link.incident_id.in_(ids)).all())
+        for iid, aid in rows:
+            _add(iid, aid, "")
+    except Exception:
+        pass
+    try:
+        titles = {iid: (title or "") for iid, title in
+                  db.query(Incident.id, Incident.title).filter(Incident.id.in_(ids)).all()}
+        details: dict = {}
+        for iid, detail in (db.query(IncidentEvent.incident_id, IncidentEvent.detail)
+                            .filter(IncidentEvent.incident_id.in_(ids)).all()):
+            details.setdefault(iid, []).append(detail or "")
+        for iid in ids:
+            blob = " ".join([titles.get(iid, ""), *details.get(iid, [])]).lower()
+            if not blob.strip():
+                continue
+            for aid_s, asset in assets.items():
+                for cand in (asset.hostname, asset.name):
+                    cand_s = str(cand or "").strip().lower()
+                    if len(cand_s) >= 3 and re.search(r"(?<![a-z0-9])" + re.escape(cand_s) + r"(?![a-z0-9])", blob):
+                        _add(iid, aid_s, "")
+                        break
+    except Exception:
+        pass
+    return {iid: sorted(labels) for iid, labels in out.items()}
+
+
 @app.post("/api/incidents", status_code=201)
 def api_incident_create(body: IncidentIn, db: Session = Depends(get_db)):
     if body.severity not in ("critical", "high", "medium", "low"):
@@ -1030,7 +1086,13 @@ def api_incidents(db: Session = Depends(get_db)):
     rows = (db.query(Incident)
             .order_by(func.coalesce(Incident.last_event_at, Incident.created_at).desc())
             .all())
-    return [aidr_service.serialize_incident_row(r) for r in rows]
+    hosts = _incident_hosts_for(db, [r.id for r in rows])
+    out = []
+    for r in rows:
+        item = aidr_service.serialize_incident_row(r)
+        item["affected_hosts"] = hosts.get(r.id, [])
+        out.append(item)
+    return out
 
 
 CONTAINMENT_BY_CATEGORY = {
@@ -1068,7 +1130,9 @@ def api_incident_detail(iid: int, db: Session = Depends(get_db)):
     actions = (db.query(ResponseAction).filter(ResponseAction.incident_id == iid)
                .order_by(ResponseAction.id.desc()).limit(100).all())
     base = aidr_service.serialize_incident_row(inc)
+    affected_hosts = _incident_hosts_for(db, [inc.id]).get(inc.id, [])
     return {**base,
+            "affected_hosts": affected_hosts,
             "events": [{"id": e.id, "ts": e.ts, "kind": e.kind, "detail": e.detail} for e in events],
             "findings": findings,
             "ai_events": [aidr_service.serialize_event(e) for e in aidr_events],
@@ -1851,12 +1915,27 @@ def _tool_environment_overview(db: Session, args: dict) -> dict:
         confirmed += len(c)
         potential += len(p)
     degraded = [a for a in assets if str(a.status).lower() != "operational"]
+    snap = vuln_intel.snapshot()
+    rec = _read_sync()
+    try:
+        from app.aidr import service as _aidr
+        aidr_counts = _aidr.overview(db).get("counts", {})
+    except Exception:
+        aidr_counts = {}
     return {
         "assets": len(assets), "degraded_assets": [a.name or a.hostname for a in degraded[:10]],
         "open_findings": len(findings), "critical_high": len(crit),
         "incidents": len(incidents), "active_incidents": len(active_inc),
         "confirmed_exposure": confirmed, "potential_exposure": potential,
         "advisories": len(vuln_intel._advisories()),
+        "threat_intel": {
+            "osv_advisories": snap.get("osv_advisories", 0),
+            "nvd_advisories": snap.get("nvd_advisories", 0),
+            "epss_cached": snap.get("epss_cached", 0), "epss_date": snap.get("epss_date", ""),
+            "last_sync": rec or None,
+            "freshness": snap.get("freshness", {}),
+        },
+        "aidr": aidr_counts,
     }
 
 
@@ -1945,9 +2024,15 @@ def _tool_list_findings(db: Session, args: dict) -> dict:
 
 def _tool_list_incidents(db: Session, args: dict) -> dict:
     items = db.query(Incident).order_by(Incident.id.desc()).limit(20).all()
+    hosts_map = _incident_hosts_for(db, [i.id for i in items])
     return {"incidents": [{"id": i.id, "title": i.title, "severity": i.severity,
                            "status": getattr(i, "status", "open"),
-                           "commander": getattr(i, "commander", "")} for i in items]}
+                           "commander": getattr(i, "commander", ""),
+                           "source": getattr(i, "source", ""),
+                           "ai_status": getattr(i, "ai_status", ""),
+                           "ai_severity": getattr(i, "ai_severity", ""),
+                           "affected_hosts": hosts_map.get(i.id, []),
+                           "event_count": int(getattr(i, "event_count", 0) or 0)} for i in items]}
 
 
 def _tool_incident_details(db: Session, args: dict) -> dict:
@@ -1959,11 +2044,33 @@ def _tool_incident_details(db: Session, args: dict) -> dict:
     if not i:
         raise ValueError(f"incident {iid} not found")
     events = db.query(IncidentEvent).filter(IncidentEvent.incident_id == iid).all()
+    from app.aidr.models import AiDRReview, ResponseAction, SecurityEvent
+    ai_events = (db.query(SecurityEvent).filter(SecurityEvent.incident_id == iid)
+                 .order_by(SecurityEvent.ts.desc()).limit(10).all())
+    reviews = (db.query(AiDRReview).filter(AiDRReview.incident_id == iid)
+               .order_by(AiDRReview.id.desc()).limit(2).all())
+    actions = (db.query(ResponseAction).filter(ResponseAction.incident_id == iid)
+               .order_by(ResponseAction.id.desc()).limit(10).all())
     return {"incident": {"id": i.id, "title": i.title, "severity": i.severity,
                          "status": getattr(i, "status", "open"),
-                         "commander": getattr(i, "commander", "")},
+                         "commander": getattr(i, "commander", ""),
+                         "source": getattr(i, "source", ""),
+                         "ai_status": getattr(i, "ai_status", ""),
+                         "ai_summary": getattr(i, "ai_summary", ""),
+                         "ai_severity": getattr(i, "ai_severity", ""),
+                         "affected_hosts": _incident_hosts_for(db, [iid]).get(iid, [])},
             "events": len(events),
-            "recent": [{"kind": e.kind, "detail": (e.detail or "")[:200]} for e in events[-5:]]}
+            "recent": [{"kind": e.kind, "detail": (e.detail or "")[:200]} for e in events[-5:]],
+            "security_events": len(ai_events),
+            "security_event_sample": [
+                {"ts": e.ts, "severity": e.severity, "source": e.source, "action": e.action,
+                 "hostname": e.hostname, "message": (e.message or "")[:180]} for e in ai_events[:5]],
+            "ai_reviews": [
+                {"model": r.model, "severity": r.severity, "confidence": r.confidence,
+                 "summary": (r.summary or "")[:300]} for r in reviews],
+            "actions": [
+                {"id": a.id, "action_type": a.action_type, "target": a.target,
+                 "status": a.status, "mode": a.mode} for a in actions]}
 
 
 def _tool_recovery_status(db: Session, args: dict) -> dict:
@@ -1984,24 +2091,159 @@ def _tool_recovery_status(db: Session, args: dict) -> dict:
 
 
 def _tool_threats_summary(db: Session, args: dict) -> dict:
-    from app import vuln_intel
+    """Real exposure summary from OSV.dev + NVD + curated + KEV + FIRST EPSS."""
+    payload = _threat_exposure_payload(db)
+    counts = payload.get("counts", {})
+    advs = [a for a in payload.get("advisories", []) if a.get("confirmed") or a.get("potential")]
     rows = []
-    for adv in vuln_intel._advisories():
-        c, p, _u = _advisory_exposure(db, adv)
-        if c or p:
-            rows.append({"id": adv.id, "title": adv.title, "severity": adv.severity,
-                         "known_exploited": adv.known_exploited,
-                         "confirmed": len(c), "potential": len(p),
-                         "assets": sorted({e["asset_name"] for e in c + p})[:6]})
-    rows.sort(key=lambda r: (not r["known_exploited"],
-                             {"critical": 0, "high": 1, "medium": 2, "low": 3}
-                             .get(str(r["severity"]).lower(), 4)))
-    return {"affecting_environment": len(rows), "top": rows[:8]}
+    for a in advs[:12]:
+        assets = []
+        for m in (a.get("confirmed") or [])[:4]:
+            assets.append(m.get("asset_name") or (f"asset #{m.get('asset_id')}" if m.get("asset_id") else ""))
+        rows.append({
+            "id": a.get("id"), "title": (a.get("title") or "")[:160],
+            "severity": a.get("severity"), "known_exploited": bool(a.get("known_exploited")),
+            "epss": a.get("epss"), "epss_percentile": a.get("epss_percentile"),
+            "epss_date": a.get("epss_date"), "source": a.get("source"),
+            "fixed": (a.get("fixed") or "")[:120],
+            "confirmed": len(a.get("confirmed") or []),
+            "potential": len(a.get("potential") or []),
+            "assets": [x for x in assets if x],
+        })
+    epss_sorted = sorted(advs, key=lambda a: -float(a.get("epss") or 0))[:10]
+    epss_rows = []
+    for a in epss_sorted:
+        if a.get("epss") is None:
+            continue
+        assets = [m.get("asset_name") or f"asset #{m.get('asset_id')}" for m in (a.get("confirmed") or [])[:3]]
+        epss_rows.append({
+            "id": a.get("id"), "title": (a.get("title") or "")[:160],
+            "severity": a.get("severity"), "known_exploited": bool(a.get("known_exploited")),
+            "epss": a.get("epss"), "epss_percentile": a.get("epss_percentile"),
+            "epss_date": a.get("epss_date"), "source": a.get("source"),
+            "fixed": (a.get("fixed") or "")[:120], "confirmed": len(a.get("confirmed") or []),
+            "assets": [x for x in assets if x],
+        })
+    snap = payload.get("advisory_meta", {})
+    return {"affecting_environment": len(advs), "counts": counts, "top": rows,
+            "top_epss": epss_rows,
+            "feed": {"sync": payload.get("sync") or {}, "freshness": snap.get("freshness", {}),
+                     "epss_cached": snap.get("epss_cached", 0), "epss_date": snap.get("epss_date", "")}}
+
+
+def _tool_threat_feed_status(db: Session, args: dict) -> dict:
+    from app import vuln_intel, threat_sync
+    snap = vuln_intel.snapshot()
+    rec = _read_sync()
+    sched = threat_sync.get_schedule(db)
+    return {
+        "last_sync": rec or None,
+        "schedule": {"interval_hours": sched.get("interval_hours"),
+                     "enabled": sched.get("enabled"), "next_due_at": sched.get("next_due_at")},
+        "freshness": snap.get("freshness", {}),
+        "counts": {"osv_advisories": snap.get("osv_advisories", 0),
+                   "nvd_advisories": snap.get("nvd_advisories", 0),
+                   "epss_cached": snap.get("epss_cached", 0),
+                   "epss_date": snap.get("epss_date", ""),
+                   "kev_catalog": (rec or {}).get("kev_catalog", ""),
+                   "kev_count": (rec or {}).get("kev_count", 0)},
+        "source": snap.get("source", ""),
+    }
+
+
+def _tool_aidr_overview(db: Session, args: dict) -> dict:
+    from app.aidr import service as aidr_service
+    ov = aidr_service.overview(db)
+    return {"counts": ov.get("counts", {}), "settings": ov.get("settings", {}),
+            "recent_events": [{k: e.get(k) for k in ("id", "ts", "severity", "source", "category", "action", "hostname", "message")}
+                              for e in (ov.get("recent_events") or [])[:6]],
+            "recent_incidents": [{k: i.get(k) for k in ("id", "title", "severity", "status", "ai_status", "affected_hosts")}
+                                 for i in (ov.get("recent_incidents") or [])[:5]],
+            "pending_actions": [{k: a.get(k) for k in ("id", "action_type", "target", "status", "mode", "agent_id")}
+                                for a in (ov.get("pending_actions") or [])[:6]]}
+
+
+def _tool_security_events(db: Session, args: dict) -> dict:
+    from app.aidr import service as aidr_service
+    limit = min(max(int(args.get("limit") or 20), 1), 50)
+    filters: dict = {"limit": limit, "hours": args.get("hours") or "24"}
+    for key in ("severity", "category", "source", "q"):
+        if args.get(key):
+            filters[key] = str(args.get(key))
+    asset_ref = str(args.get("asset") or "").strip()
+    if asset_ref:
+        asset, _c = _assist_resolve_asset(db, asset_ref)
+        if asset is None:
+            raise ValueError(f"unknown asset '{asset_ref}'")
+        filters["asset_id"] = str(asset.id)
+    d = aidr_service.list_events(db, **filters)
+    return {"total": d.get("total", 0), "returned": len(d.get("items", [])),
+            "facets": d.get("facets", {}),
+            "events": [{k: e.get(k) for k in ("id", "ts", "severity", "source", "category", "action",
+                                              "hostname", "asset_id", "username", "src_ip", "process",
+                                              "file_path", "rule_name", "message", "incident_id")}
+                       for e in d.get("items", [])]}
+
+
+def _tool_firewall_status(db: Session, args: dict) -> dict:
+    from app.aidr import service as aidr_service
+    fw = aidr_service.firewall_overview(db)
+    needle = str(args.get("host") or args.get("asset") or "").strip().lower()
+    hosts = []
+    for h in fw.get("hosts", []):
+        labels = f"{h.get('hostname', '')} {h.get('asset_name', '')} {h.get('agent_name', '')}".lower()
+        if needle and needle not in labels:
+            continue
+        snap = h.get("snapshot") or {}
+        ports = set()
+        for r in (snap.get("rules") or []):
+            direction = str(r.get("direction") or "").lower()
+            action = str(r.get("action") or "").lower()
+            port = str(r.get("port") or "").strip()
+            chain = str(r.get("chain") or "").upper()
+            raw = str(r.get("rule") or "")
+            if direction == "inbound" and action == "allow" and port and port.lower() != "any":
+                ports.add(port)
+            elif not direction and chain == "INPUT":
+                if "-j ACCEPT" in raw or "-j DROP" not in raw:
+                    mm = re.search(r"--dport\s+(\S+)", raw)
+                    if mm:
+                        ports.add(mm.group(1))
+        hosts.append({
+            "hostname": h.get("hostname") or h.get("agent_name") or h.get("agent_id"),
+            "asset_name": h.get("asset_name", ""), "online": h.get("online"),
+            "engine": snap.get("engine", ""), "supported": snap.get("supported"),
+            "rule_count": snap.get("rule_count", 0), "policy": snap.get("policy", {}),
+            "inbound_allow_ports": sorted(ports),
+            "managed_rules": [{k: r.get(k) for k in ("name", "action", "direction", "protocol", "port", "remote")}
+                              for r in (h.get("managed_rules") or [])],
+            "pending_actions": [{k: a.get(k) for k in ("id", "action_type", "target", "status")}
+                                for a in (h.get("pending_actions") or [])],
+        })
+    return {"hosts": hosts}
+
+
+def _tool_response_actions(db: Session, args: dict) -> dict:
+    from app.aidr import service as aidr_service
+    rows = aidr_service.list_actions(db, status=str(args.get("status") or ""),
+                                     limit=int(args.get("limit") or 15))
+    return {"actions": [{k: a.get(k) for k in ("id", "incident_id", "action_type", "target", "status",
+                                               "mode", "agent_id", "asset_id", "reason", "job_id")}
+                        for a in rows]}
+
+
+def _tool_yara_rules(db: Session, args: dict) -> dict:
+    from app.aidr.models import YaraRule
+    rows = db.query(YaraRule).order_by(YaraRule.builtin.desc(), YaraRule.name.asc()).all()
+    return {"rules": [{"id": r.id, "name": r.name, "severity": r.severity,
+                       "enabled": bool(r.enabled), "builtin": bool(r.builtin),
+                       "match_count": int(r.match_count or 0),
+                       "last_matched_at": float(r.last_matched_at or 0)} for r in rows]}
 
 
 _ASSIST_READ_TOOLS = {
     "environment_overview": {"level": 1, "confirm": False,
-                             "description": "Counts of assets, findings, incidents and threat exposure."},
+                             "description": "Counts of assets, findings, incidents, AiDR activity and threat exposure."},
     "search_assets": {"level": 1, "confirm": False,
                       "description": "Find assets by name, hostname, kind or zone."},
     "asset_details": {"level": 1, "confirm": False,
@@ -2009,13 +2251,25 @@ _ASSIST_READ_TOOLS = {
     "list_findings": {"level": 1, "confirm": False,
                       "description": "Open findings, filterable by severity and asset."},
     "list_incidents": {"level": 1, "confirm": False,
-                       "description": "Recent incidents with status and commander."},
+                       "description": "Recent incidents with status, AI triage state and affected hosts."},
     "incident_details": {"level": 1, "confirm": False,
-                         "description": "One incident with event count and recent events."},
+                         "description": "One incident with events, AiDR telemetry, AI reviews and response actions."},
     "recovery_status": {"level": 1, "confirm": False,
                         "description": "Recovery readiness and the last simulation run."},
     "threats_summary": {"level": 1, "confirm": False,
-                        "description": "Advisories affecting this environment, known-exploited first."},
+                        "description": "Live OSV/NVD/curated advisories affecting this environment, ranked by KEV and EPSS."},
+    "threat_feed_status": {"level": 1, "confirm": False,
+                           "description": "Threat feed freshness: OSV/NVD/EPSS cache age, last sync, schedule and KEV catalog."},
+    "aidr_overview": {"level": 1, "confirm": False,
+                      "description": "AiDR SIEM/XDR counters, recent events, incidents and pending response actions."},
+    "list_security_events": {"level": 1, "confirm": False,
+                             "description": "Recent security events/logs filterable by severity, category, source, hours and asset."},
+    "firewall_status": {"level": 1, "confirm": False,
+                        "description": "Host firewall snapshot, managed rules, pending firewall actions and exposed inbound ports."},
+    "list_response_actions": {"level": 1, "confirm": False,
+                              "description": "Recent XDR response actions with status and targets."},
+    "list_yara_rules": {"level": 1, "confirm": False,
+                        "description": "YARA detection rules with enabled state and match counts."},
 }
 
 _ASSIST_READ_FNS = {
@@ -2027,6 +2281,12 @@ _ASSIST_READ_FNS = {
     "incident_details": _tool_incident_details,
     "recovery_status": _tool_recovery_status,
     "threats_summary": _tool_threats_summary,
+    "threat_feed_status": _tool_threat_feed_status,
+    "aidr_overview": _tool_aidr_overview,
+    "list_security_events": _tool_security_events,
+    "firewall_status": _tool_firewall_status,
+    "list_response_actions": _tool_response_actions,
+    "list_yara_rules": _tool_yara_rules,
 }
 
 
@@ -2095,6 +2355,75 @@ def _wtool_run_recovery(db: Session, actor: str, args: dict) -> dict:
             "steps_success": m.get("steps_success"), "steps_failed": m.get("steps_failed")}
 
 
+def _wtool_refresh_threats(db: Session, actor: str, args: dict) -> dict:
+    from app import threat_sync
+    rec = threat_sync.run_threat_sync(db, actor=actor, force=True)
+    return {k: rec.get(k) for k in ("ok", "packages_queried", "osv_advisories", "nvd_advisories",
+                                    "kev_catalog", "kev_count", "epss_cached", "epss_date",
+                                    "epss_matched", "vulnerability_findings", "warnings")}
+
+
+def _wtool_collect_events(db: Session, actor: str, args: dict) -> dict:
+    from app.aidr import service as aidr_service
+    asset_id = ""
+    if args.get("asset"):
+        asset, _c = _assist_resolve_asset(db, str(args.get("asset")))
+        if asset is None:
+            raise ValueError(f"unknown asset '{args.get('asset')}'")
+        asset_id = str(asset.id)
+    res = aidr_service.collect_now(db, actor, asset_id=asset_id, limit=150)
+    return {"queued": len(res.get("queued", [])),
+            "agents": [q.get("agent_id") for q in res.get("queued", [])],
+            "skipped": res.get("skipped", [])}
+
+
+def _wtool_run_yara_scan(db: Session, actor: str, args: dict) -> dict:
+    from app.aidr import service as aidr_service
+    asset_ref = str(args.get("asset") or "").strip()
+    if not asset_ref:
+        raise ValueError("asset is required")
+    asset, _c = _assist_resolve_asset(db, asset_ref)
+    if asset is None:
+        raise ValueError(f"unknown asset '{asset_ref}'")
+    paths = args.get("paths") or None
+    if isinstance(paths, str):
+        paths = [p.strip() for p in paths.split(",") if p.strip()]
+    return aidr_service.scan_yara(db, actor, asset_id=str(asset.id), paths=paths, max_files=1000)
+
+
+def _wtool_review_incident(db: Session, actor: str, args: dict) -> dict:
+    from app.aidr import service as aidr_service
+    try:
+        iid = int(str(args.get("incident_id") or args.get("id") or "").strip().strip("#"))
+    except ValueError:
+        raise ValueError("incident_id must be a number")
+    res = aidr_service.review_incident(db, iid, actor=actor, trigger="manual")
+    rev = res.get("review") or {}
+    return {"incident_id": iid, "model": rev.get("model"), "severity": rev.get("severity"),
+            "confidence": rev.get("confidence"), "summary": (rev.get("summary") or "")[:500],
+            "recommended_actions": rev.get("recommended_actions") or [],
+            "created_actions": len(res.get("created_actions") or [])}
+
+
+def _wtool_block_ip(db: Session, actor: str, args: dict) -> dict:
+    from app.aidr import service as aidr_service
+    target = str(args.get("ip") or "").strip()
+    if not target:
+        raise ValueError("ip is required")
+    asset_ref = str(args.get("asset") or "").strip()
+    if not asset_ref:
+        raise ValueError("asset is required")
+    asset, _c = _assist_resolve_asset(db, asset_ref)
+    if asset is None:
+        raise ValueError(f"unknown asset '{asset_ref}'")
+    row = aidr_service.create_response_action(
+        db, actor, action_type="block_ip", target=target, asset_id=str(asset.id),
+        reason=str(args.get("reason") or "Requested via AI Assistant"), mode="manual",
+        auto_approve=False)
+    return {"action_id": row.id, "action_type": row.action_type, "target": row.target,
+            "status": row.status, "agent_id": row.agent_id}
+
+
 _ASSIST_WRITE_TOOLS = {
     "create_incident": {"level": 2, "confirm": True, "min_role": "operator",
                         "description": "Open a new incident with title and severity.",
@@ -2111,6 +2440,21 @@ _ASSIST_WRITE_TOOLS = {
     "run_recovery": {"level": 3, "confirm": True, "min_role": "operator",
                      "description": "Run a recovery simulation scenario.",
                      "impact": "Simulated only; never touches production systems."},
+    "refresh_threat_feeds": {"level": 2, "confirm": True, "min_role": "operator",
+                             "description": "Force-refresh OSV.dev, NVD, CISA KEV and FIRST EPSS and re-run detection.",
+                             "impact": "Refreshes threat caches and re-runs detection; no asset changes. May take ~2 minutes."},
+    "collect_security_events": {"level": 2, "confirm": True, "min_role": "operator",
+                                "description": "Queue AiDR security log collection on an asset (or all online agents).",
+                                "impact": "Queues a read-only COLLECT_SECURITY_EVENTS job on the agent(s)."},
+    "run_yara_scan": {"level": 2, "confirm": True, "min_role": "operator",
+                      "description": "Run enabled YARA rules against bounded paths on one asset.",
+                      "impact": "Queues a read-only YARA_SCAN job on the agent; matches create events/incidents."},
+    "review_incident": {"level": 2, "confirm": True, "min_role": "operator",
+                        "description": "Run AI triage on an incident.",
+                        "impact": "Adds an AI review and may propose response actions; actions stay pending approval unless auto-block is enabled."},
+    "block_ip": {"level": 3, "confirm": True, "min_role": "operator",
+                 "description": "Create a pending AiDR host IP block action for an asset.",
+                 "impact": "Creates a pending firewall block action; it still requires operator approval in AiDR before execution."},
 }
 
 _ASSIST_WRITE_FNS = {
@@ -2119,6 +2463,11 @@ _ASSIST_WRITE_FNS = {
     "assign_task": _wtool_assign_task,
     "run_assessment": _wtool_run_assessment,
     "run_recovery": _wtool_run_recovery,
+    "refresh_threat_feeds": _wtool_refresh_threats,
+    "collect_security_events": _wtool_collect_events,
+    "run_yara_scan": _wtool_run_yara_scan,
+    "review_incident": _wtool_review_incident,
+    "block_ip": _wtool_block_ip,
 }
 
 
@@ -2140,6 +2489,18 @@ def _assist_execute_write(db: Session, actor: str, task: AITask) -> dict:
 
 
 # ---- deterministic intent router --------------------------------------------
+
+def _assist_find_asset_ref(db: Session, low: str) -> str | None:
+    m = re.search(r"(?:asset|host|server|machine)\s+#?([A-Za-z0-9_.\-]+)", low)
+    if m and m.group(1).lower() not in ("health", "status", "list", "all", "details", "ids", "names"):
+        return m.group(1)
+    for a in db.query(Asset).filter(Asset.retired == 0).all():
+        for cand in (a.hostname, a.name):
+            cand_s = str(cand or "").strip().lower()
+            if len(cand_s) >= 3 and re.search(r"(?<![a-z0-9])" + re.escape(cand_s) + r"(?![a-z0-9])", low):
+                return str(a.id)
+    return None
+
 
 def _assist_route(db: Session, conv: Conversation, text: str) -> dict:
     """Route a message to an answer and optional task proposal.
@@ -2189,7 +2550,9 @@ def _assist_route(db: Session, conv: Conversation, text: str) -> dict:
                          "summary": f"Create incident '{title}' ({sev})",
                          "impact": _ASSIST_WRITE_TOOLS["create_incident"]["impact"]}}
 
-    if re.search(r"\brun\b.{0,30}\b(assessment|assess|scan)\b", low) and "incident" not in low:
+    if (re.search(r"\brun\b.{0,30}\b(assessment|assess|scan)\b", low)
+            and "incident" not in low and "yara" not in low
+            and not re.search(r"threat|feed|osv|nvd|kev|epss|cve", low)):
         return {"kind": "propose",
                 "answer": "I'll run a full detection assessment across all assets. Approve to start it.",
                 "refs": {},
@@ -2234,6 +2597,207 @@ def _assist_route(db: Session, conv: Conversation, text: str) -> dict:
                                   "due_date": m.group(3) or ""},
                          "summary": f"Assign {m.group(1)} to {m.group(2).strip()}",
                          "impact": _ASSIST_WRITE_TOOLS["assign_task"]["impact"]}}
+
+    # ---- AiDR / threat-intelligence write proposals -------------------------
+    m_collect = re.search(r"\b(collect|pull|gather|fetch)\b.{0,30}\b(events?|logs?|telemetry)\b", low)
+    if m_collect:
+        ref = _assist_find_asset_ref(db, low)
+        args = {"asset": ref} if ref else {}
+        target = f"asset {ref}" if ref else "all online agents"
+        return {"kind": "propose",
+                "answer": f"I'll queue AiDR security log collection on {target}. Approve to queue it; events appear after the next agent poll.",
+                "refs": {},
+                "task": {"type": "collect_security_events", "args": args,
+                         "summary": f"Collect security events on {target}",
+                         "impact": _ASSIST_WRITE_TOOLS["collect_security_events"]["impact"]}}
+
+    if (re.search(r"(refresh|sync|update|scan).{0,35}(threat|feed|intel|intelligence|osv|nvd|kev|epss|cve)", low)
+            or re.search(r"(threat|feed|intel|intelligence).{0,25}(sync|refresh|update)", low)) \
+            and not re.search(r"(threat|feed).{0,20}(status|fresh|health|up.?to.?date|last sync)", low):
+        return {"kind": "propose",
+                "answer": "I'll force-refresh threat intelligence (OSV.dev, NVD, CISA KEV and FIRST EPSS) and re-run detection. This can take about two minutes. Approve to start it.",
+                "refs": {},
+                "task": {"type": "refresh_threat_feeds", "args": {},
+                         "summary": "Refresh threat feeds and re-run detection",
+                         "impact": _ASSIST_WRITE_TOOLS["refresh_threat_feeds"]["impact"]}}
+
+    if "yara" in low:
+        if re.search(r"\b(run|scan|start|execute|launch)\b", low):
+            ref = _assist_find_asset_ref(db, low) or (_assist_last_asset(db, conv) and str(_assist_last_asset(db, conv)))
+            if not ref:
+                return {"kind": "answer",
+                        "answer": "Which asset should I scan with YARA? For example: 'run YARA scan on asset WIN-VNMH19PLEHP'.",
+                        "refs": {}}
+            asset, candidates = _assist_resolve_asset(db, str(ref))
+            if asset is None:
+                return {"kind": "answer", "answer": f"No asset matches '{ref}'. Include a known asset name or id.",
+                        "refs": {}}
+            label = asset.hostname or asset.name or f"#{asset.id}"
+            return {"kind": "propose",
+                    "answer": f"I'll queue a YARA scan on {label} (#{asset.id}) using enabled rules. Approve to queue it.",
+                    "refs": {"asset_id": asset.id, "asset_label": label},
+                    "task": {"type": "run_yara_scan", "args": {"asset": str(asset.id)},
+                             "summary": f"Run YARA scan on {label} (#{asset.id})",
+                             "impact": _ASSIST_WRITE_TOOLS["run_yara_scan"]["impact"]}}
+        d = _tool_yara_rules(db, {})
+        lines = [f"YARA rules configured: {len(d['rules'])}."]
+        for r in d["rules"][:10]:
+            lines.append(f"- {r['name']} [{r['severity']}] {'enabled' if r['enabled'] else 'disabled'}"
+                         f"{' (builtin)' if r['builtin'] else ''}, matches {r['match_count']}")
+        return {"kind": "answer", "answer": "\n".join(lines),
+                "refs": {"yara_rules": [r["name"] for r in d["rules"][:10]]}}
+
+    m_rev = re.search(r"(review|triage|analy[sz]e).{0,30}incident\s*#?(\d+)", low)
+    if m_rev:
+        iid = int(m_rev.group(2))
+        return {"kind": "propose",
+                "answer": f"I'll run AI triage on incident #{iid} and summarise the evidence with recommended actions. Approve to start it.",
+                "refs": {"incident_id": iid},
+                "task": {"type": "review_incident", "args": {"incident_id": iid},
+                         "summary": f"Run AI review on incident #{iid}",
+                         "impact": _ASSIST_WRITE_TOOLS["review_incident"]["impact"]}}
+
+    m_block = re.search(r"\b(block|deny|drop)\b.{0,25}\b((?:\d{1,3}\.){3}\d{1,3})\b", low)
+    if m_block:
+        ip = m_block.group(2)
+        ref = _assist_find_asset_ref(db, low)
+        if not ref:
+            last = _assist_last_asset(db, conv)
+            ref = str(last) if last else None
+        if not ref:
+            return {"kind": "answer",
+                    "answer": f"Which asset should block {ip}? Include the asset, for example: 'block IP {ip} on asset WIN-VNMH19PLEHP'.",
+                    "refs": {}}
+        asset, candidates = _assist_resolve_asset(db, str(ref))
+        if asset is None:
+            return {"kind": "answer", "answer": f"No asset matches '{ref}'.", "refs": {}}
+        label = asset.hostname or asset.name or f"#{asset.id}"
+        return {"kind": "propose",
+                "answer": f"I'll create a pending AiDR host block action for {ip} on {label} (#{asset.id}). It will still need approval in the AiDR Response desk before running. Approve to create the pending action.",
+                "refs": {"asset_id": asset.id, "asset_label": label},
+                "task": {"type": "block_ip", "args": {"ip": ip, "asset": str(asset.id),
+                                                      "reason": "Requested via AI Assistant"},
+                         "summary": f"Propose blocking {ip} on {label}",
+                         "impact": _ASSIST_WRITE_TOOLS["block_ip"]["impact"]}}
+
+    # ---- AiDR / threat-intelligence read routes -----------------------------
+    if re.search(r"\bepss\b", low) and re.search(r"top|highest|riskiest|which|what|vulnerab|advis|show|list|priorit", low) \
+            and not re.search(r"status|fresh|sync|update|refresh", low):
+        d = _tool_threats_summary(db, {})
+        rows = d.get("top_epss") or []
+        if not rows:
+            return {"kind": "answer",
+                    "answer": "No EPSS scores are cached yet. Run a threat feed refresh to populate EPSS.",
+                    "refs": {}}
+        lines = [f"Top affecting advisories by FIRST EPSS (score date {rows[0].get('epss_date') or 'latest'}):"]
+        for r in rows[:8]:
+            kev = ", KEV" if r["known_exploited"] else ""
+            lines.append(f"- {r['id']} [{r['severity']}{kev}] EPSS {float(r['epss']) * 100:.2f}% "
+                         f"(percentile {float(r.get('epss_percentile') or 0) * 100:.0f}%) — {r['title']} "
+                         f"on {', '.join(r['assets']) or 'asset'}")
+        return {"kind": "answer", "answer": "\n".join(lines)[:4000],
+                "refs": {"advisory_ids": [r["id"] for r in rows[:8]]}}
+
+    if re.search(r"threat (feed|intel|intelligence)|feed (status|fresh|health)|threat.{0,15}(up.?to.?date|fresh|last sync)|last (threat )?sync|is (?:the )?threat intel|threat.{0,10}status", low) \
+            or (re.search(r"\bepss\b", low) and re.search(r"status|fresh|sync|update|refresh|cache|date", low)):
+        d = _tool_threat_feed_status(db, {})
+        c = d["counts"]; rec = d["last_sync"] or {}; sched = d["schedule"]; fr = d["freshness"]
+        lines = [f"Threat intelligence: OSV.dev {c['osv_advisories']} advisories, NVD {c['nvd_advisories']} advisories, "
+                 f"EPSS {c['epss_cached']} scores ({c['epss_date'] or 'no date'}), CISA KEV {c['kev_count']} entries "
+                 f"({c['kev_catalog'] or 'unknown catalog'})."]
+        if rec:
+            lines.append(f"Last sync: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(float(rec.get('finished_at') or 0)))} "
+                         f"by {rec.get('triggered_by', '?')}; forced refresh={rec.get('forced_refresh')}; "
+                         f"warnings={len(rec.get('warnings') or [])}.")
+        if fr:
+            osv, nvd, epss = fr.get("osv", {}), fr.get("nvd", {}), fr.get("epss", {})
+            lines.append(f"Cache ages: OSV {round(float(osv.get('age_seconds') or 0) / 60)}m, "
+                         f"NVD {round(float(nvd.get('age_seconds') or 0) / 60)}m, "
+                         f"EPSS {round(float(epss.get('age_seconds') or 0) / 60)}m; stale flags: "
+                         f"OSV={osv.get('stale')}, NVD={nvd.get('stale')}, EPSS={epss.get('stale')}.")
+        if sched.get("enabled"):
+            due = time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(float(sched.get('next_due_at') or 0))) if sched.get('next_due_at') else 'pending'
+            lines.append(f"Schedule: every {sched.get('interval_hours')}h; next due {due}.")
+        else:
+            lines.append("Schedule: manual only.")
+        return {"kind": "answer", "answer": "\n".join(lines)[:4000],
+                "refs": {"threat_feed": True}}
+
+    if re.search(r"\b(events?|logs?|siem|telemetry)\b|failed logins?|brute[ -]?force|suspicious activity|what happened", low) \
+            and not re.search(r"collect|pull|gather|fetch|yara|firewall|config|threat feed|incident", low):
+        args: dict = {}
+        msev = re.search(r"\b(critical|high|medium|low)\b", low)
+        if msev:
+            args["severity"] = msev.group(1)
+        mcat = re.search(r"\b(auth|process|yara|malware|network|system|privilege|account|configuration)\b", low)
+        if mcat:
+            args["category"] = mcat.group(1)
+        mh = re.search(r"last\s+(\d+)\s*(minute|min|hour|h|day|d)s?", low)
+        hours = 24
+        if mh:
+            n = int(mh.group(1)); unit = mh.group(2)
+            hours = max(1, n // 60) if unit.startswith("min") else (n if unit.startswith("h") else n * 24)
+        args["hours"] = str(hours)
+        ref = _assist_find_asset_ref(db, low)
+        if ref:
+            args["asset"] = ref
+        d = _tool_security_events(db, args)
+        lines = [f"Security events (last {hours}h): {d['total']} matching; showing {d['returned']}."]
+        for ev in d["events"][:8]:
+            when = time.strftime('%m-%d %H:%M:%S', time.gmtime(float(ev.get("ts") or 0)))
+            lines.append(f"- {when} [{ev.get('severity')}] {ev.get('source')}/{ev.get('category')} "
+                         f"{ev.get('action') or ''} host={ev.get('hostname') or '—'}"
+                         f"{(' user=' + ev.get('username')) if ev.get('username') else ''}"
+                         f"{(' src=' + ev.get('src_ip')) if ev.get('src_ip') else ''}: "
+                         f"{(ev.get('message') or '')[:140]}")
+        if not d["total"]:
+            lines.append("No events match. You can ask me to collect security events from the online agents.")
+        return {"kind": "answer", "answer": "\n".join(lines)[:4000],
+                "refs": {"event_ids": [e["id"] for e in d["events"][:8]], "event_filters": args}}
+
+    if re.search(r"firewall|open ports?|listening ports?|managed rules?", low) \
+            and not re.search(r"\b(block|allow|remove|add|create|approve|reject|deny)\b.{0,25}\b(ip|rule|port)", low):
+        ref = _assist_find_asset_ref(db, low)
+        d = _tool_firewall_status(db, {"asset": ref} if ref else {})
+        if not d["hosts"]:
+            return {"kind": "answer", "answer": "No host firewall snapshot matches. Hosts with AVDS agents report snapshots; try asking with an asset name.", "refs": {}}
+        lines = ["Host firewall status:"]
+        for h in d["hosts"][:4]:
+            lines.append(f"- {h['hostname']} (online={h['online']}, engine={h['engine'] or 'none'}, rules={h['rule_count']}, supported={h['supported']})")
+            if h.get("inbound_allow_ports"):
+                lines.append(f"  Inbound allow ports: {', '.join(h['inbound_allow_ports'][:15])}")
+            if h.get("managed_rules"):
+                lines.append("  AiDR managed rules: " + "; ".join(f"{r.get('name')} {r.get('action')} {r.get('direction')} {r.get('protocol')}:{r.get('port') or 'any'} remote={r.get('remote')}" for r in h["managed_rules"][:6]))
+            if h.get("pending_actions"):
+                lines.append(f"  Pending firewall actions: {len(h['pending_actions'])}")
+        return {"kind": "answer", "answer": "\n".join(lines)[:4000],
+                "refs": {"hosts": [h["hostname"] for h in d["hosts"][:4]]}}
+
+    if re.search(r"response actions?|pending actions?|active blocks?|blocked ips?|containment actions?", low):
+        d = _tool_response_actions(db, {})
+        actions = d["actions"]
+        if not actions:
+            return {"kind": "answer", "answer": "No AiDR response actions recorded.", "refs": {}}
+        lines = [f"Recent AiDR response actions: {len(actions)}."]
+        for a in actions[:10]:
+            lines.append(f"- #{a['id']} {a['action_type']} {a['target']} [{a['status']}, {a['mode']}] "
+                         f"asset={a.get('asset_id') or '—'} agent={a.get('agent_id') or '—'}"
+                         f"{(' — ' + (a.get('reason') or '')[:100]) if a.get('reason') else ''}")
+        return {"kind": "answer", "answer": "\n".join(lines)[:4000],
+                "refs": {"action_ids": [a["id"] for a in actions[:10]]}}
+
+    if re.search(r"\baidr\b|security operations|siem summary|xdr summary", low):
+        d = _tool_aidr_overview(db, {})
+        c = d["counts"]
+        lines = [f"AiDR: {c.get('events_24h', 0)} events in 24h ({c.get('high_critical_24h', 0)} high/critical), "
+                 f"{c.get('open_incidents', 0)} open incidents, {c.get('pending_reviews', 0)} pending AI reviews, "
+                 f"{c.get('pending_actions', 0)} pending actions, {c.get('active_blocks', 0)} active block rules, "
+                 f"{c.get('yara_enabled', 0)}/{c.get('yara_total', 0)} YARA rules enabled, "
+                 f"{c.get('agents_reporting_24h', 0)} agents reporting."]
+        for inc in d["recent_incidents"][:5]:
+            lines.append(f"- Incident #{inc['id']} {inc['title']} [{inc['severity']}, {inc['status']}, ai={inc.get('ai_status') or 'none'}]"
+                         f"{(' hosts=' + ','.join(inc.get('affected_hosts') or [])) if inc.get('affected_hosts') else ''}")
+        return {"kind": "answer", "answer": "\n".join(lines)[:4000], "refs": {}}
 
     if re.search(r"attack[ -]?paths?", low):
         from app import attack_paths as _ap
@@ -2373,6 +2937,25 @@ def _assist_route(db: Session, conv: Conversation, text: str) -> dict:
         for f in local[:6]:
             lines.append(f"- #{f.id} [{f.severity}] on "
                          f"{names.get(str(f.asset_id), 'asset ' + str(f.asset_id))}")
+        try:
+            from app import vuln_intel as _vi
+            epss_row = _vi.epss_scores().get(cve_id)
+            if epss_row:
+                lines.append(f"FIRST EPSS: {float(epss_row.get('epss') or 0) * 100:.2f}% exploitation probability "
+                             f"(percentile {float(epss_row.get('percentile') or 0) * 100:.0f}%, "
+                             f"score date {epss_row.get('date') or 'latest'}).")
+        except Exception:
+            pass
+        try:
+            _payload = _threat_exposure_payload(db)
+            _matches = [a for a in _payload["advisories"]
+                        if a.get("id") == cve_id or cve_id in (a.get("aliases") or [])]
+            for _adv in _matches[:2]:
+                _conf = len(_adv.get("confirmed") or [])
+                lines.append(f"Tracked advisory: [{_adv.get('severity')}] source {_adv.get('source')}; "
+                             f"fixed in {_adv.get('fixed')}; matched on {_conf} asset package(s).")
+        except Exception:
+            pass
         ctx = _wc.cve_context(cve_id)
         nvd, kev = ctx.get("nvd", {}), ctx.get("kev", {})
         if nvd.get("description"):
@@ -2661,15 +3244,22 @@ def _assist_route(db: Session, conv: Conversation, text: str) -> dict:
         d = _tool_threats_summary(db, {})
         if not d["affecting_environment"]:
             return {"kind": "answer",
-                    "answer": "No bundled advisory matches declared asset software. "
-                              "Assets without software inventory cannot be evaluated — "
-                              "see the Threats page for the full exposure table.",
+                    "answer": "No live OSV/NVD/curated advisory currently matches declared asset software. "
+                              "Assets without software inventory cannot be evaluated - see the Threats page for the full exposure table.",
                     "refs": {}}
-        lines = [f"{d['affecting_environment']} advisories affect this environment. Top:"]
+        c = d.get("counts", {})
+        feed = d.get("feed", {})
+        lines = [f"{d['affecting_environment']} advisories affect this environment "
+                 f"({c.get('crit_high_affecting', 0)} critical/high, {c.get('kev_affecting', 0)} KEV, "
+                 f"{c.get('epss_ge_10pct_affecting', 0)} EPSS >= 10%). Top:"]
         for r in d["top"][:6]:
             kev = " (known exploited)" if r["known_exploited"] else ""
-            lines.append(f"- {r['id']} [{r['severity']}]{kev}: {r['confirmed']} confirmed, "
-                         f"{r['potential']} potential — {', '.join(r['assets'])}")
+            epss = f", EPSS {float(r['epss']) * 100:.1f}%" if r.get("epss") is not None else ""
+            lines.append(f"- {r['id']} [{r['severity']}]{kev}{epss}: {r['confirmed']} confirmed, "
+                         f"{r['potential']} potential - {', '.join(r['assets'])}")
+        if feed.get("epss_cached") is not None:
+            lines.append(f"Feed cache: EPSS {feed.get('epss_cached')} scores ({feed.get('epss_date') or 'no date'}); "
+                         f"last sync {(feed.get('sync') or {}).get('finished_at') and time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(float((feed.get('sync') or {}).get('finished_at')))) or 'never'}.")
         return {"kind": "answer", "answer": "\n".join(lines),
                 "refs": {"advisory_ids": [r["id"] for r in d["top"][:6]]}}
 
@@ -2680,7 +3270,21 @@ def _assist_route(db: Session, conv: Conversation, text: str) -> dict:
                  f"{d['open_findings']} open findings ({d['critical_high']} critical/high), "
                  f"{d['active_incidents']} active incidents.",
                  f"Threat exposure: {d['confirmed_exposure']} confirmed, "
-                 f"{d['potential_exposure']} potential across {d['advisories']} advisories."]
+                 f"{d['potential_exposure']} potential across {d['advisories']} curated advisories."]
+        ti = d.get("threat_intel") or {}
+        if ti.get("osv_advisories") or ti.get("nvd_advisories"):
+            rec = ti.get("last_sync") or {}
+            age = ""
+            if rec.get("finished_at"):
+                age = f"; last sync {max(0, int((time.time() - float(rec['finished_at'])) / 60))}m ago"
+            lines.append(f"Live threat intel: OSV.dev {ti.get('osv_advisories', 0)} advisories, "
+                         f"NVD {ti.get('nvd_advisories', 0)} advisories, EPSS {ti.get('epss_cached', 0)} scores "
+                         f"({ti.get('epss_date') or 'no date'}), KEV {rec.get('kev_catalog') or 'unknown'}{age}.")
+        ac = d.get("aidr") or {}
+        if ac:
+            lines.append(f"AiDR: {ac.get('events_24h', 0)} events (24h), {ac.get('high_critical_24h', 0)} high/critical, "
+                         f"{ac.get('open_incidents', 0)} open incidents, {ac.get('pending_actions', 0)} pending actions, "
+                         f"{ac.get('active_blocks', 0)} active blocks, {ac.get('yara_enabled', 0)} YARA rules enabled.")
         return {"kind": "answer", "answer": "\n".join(lines), "refs": {}}
 
     return {"kind": "answer",
