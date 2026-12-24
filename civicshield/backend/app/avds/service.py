@@ -1155,6 +1155,17 @@ def record_agent_telemetry(db: Session, agent: AVDSAgent, body: Dict[str, Any]) 
     return {"ok": True, "stored": stored, "server_time": now}
 
 
+def _auth_fail(reason: str, **context: Any):
+    import logging
+    try:
+        logging.getLogger("uvicorn.error").warning(
+            "AVDS auth rejected: %s %s", reason,
+            " ".join(f"{k}={v}" for k, v in context.items() if v is not None))
+    except Exception:
+        pass
+    raise HTTPException(401, reason)
+
+
 def authenticate_agent(db: Session, method: str, path: str, body: bytes,
                        headers: Dict[str, str]) -> AVDSAgent:
     agent_id = str(headers.get("x-avds-agent-id") or "").strip()
@@ -1162,30 +1173,30 @@ def authenticate_agent(db: Session, method: str, path: str, body: bytes,
     nonce = str(headers.get("x-avds-nonce") or "").strip()
     signature = str(headers.get("x-avds-signature") or "").strip()
     if not agent_id or not ts_raw or not nonce or not signature:
-        raise HTTPException(401, "missing agent authentication headers")
+        _auth_fail("missing_headers", agent_id=agent_id)
     agent = db.get(AVDSAgent, agent_id)
     if agent is None:
-        raise HTTPException(401, "invalid agent credentials")
+        _auth_fail("invalid_agent", agent_id=agent_id)
     if agent.revoked or agent.status in ("revoked", "uninstalled"):
-        raise HTTPException(403, "agent identity revoked")
+        _auth_fail("revoked", agent_id=agent_id)
     try:
         ts = float(ts_raw)
     except ValueError:
-        raise HTTPException(401, "invalid request timestamp")
+        _auth_fail("bad_timestamp", agent_id=agent_id, ts=ts_raw)
     now = time.time()
     if abs(now - ts) > request_skew_seconds():
-        raise HTTPException(401, "request timestamp outside allowed window")
+        _auth_fail("timestamp_skew", agent_id=agent_id, ts=ts, now=round(now, 1), skew=round(now - ts, 1), allowed=request_skew_seconds())
     if len(nonce) < 8 or len(nonce) > 128:
-        raise HTTPException(401, "invalid request nonce")
+        _auth_fail("bad_nonce", agent_id=agent_id, nonce_len=len(nonce))
     if not agent.public_key or not av_crypto.verify_request(
             agent.public_key, method, path, ts_raw, nonce, body, signature):
-        raise HTTPException(401, "invalid agent request signature")
+        _auth_fail("bad_signature", agent_id=agent_id, path=path, ts=ts_raw)
     # Replay protection: unique (agent_id, nonce). Verify signature first so
     # unauthenticated callers cannot poison the nonce store.
     existing = (db.query(AVDSRequestNonce).filter(AVDSRequestNonce.agent_id == agent_id,
                                                   AVDSRequestNonce.nonce == nonce).first())
     if existing is not None:
-        raise HTTPException(401, "replayed request nonce")
+        _auth_fail("replayed_nonce", agent_id=agent_id)
     db.add(AVDSRequestNonce(agent_id=agent_id, nonce=nonce, ts=ts, created_at=now))
     try:
         # opportunistic prune of nonces older than 2x the skew window
@@ -1195,7 +1206,7 @@ def authenticate_agent(db: Session, method: str, path: str, body: bytes,
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(401, "replayed request nonce")
+        _auth_fail("replayed_nonce", agent_id=agent_id)
     return agent
 
 
