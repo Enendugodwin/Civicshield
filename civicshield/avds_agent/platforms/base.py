@@ -65,7 +65,9 @@ class BasePlatform:
                 candidates = [root_target]
             else:
                 for dirpath, dirnames, filenames in os.walk(root_target, followlinks=False):
-                    dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".")]
+                    dirnames[:] = [d for d in dirnames if d not in skip_dirs
+                                   and not d.startswith(".")
+                                   and not d.lower().startswith("civicshield")]
                     for fn in filenames:
                         candidates.append(os.path.join(dirpath, fn))
             for path in sorted(candidates):

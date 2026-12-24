@@ -45,6 +45,15 @@ and images are in [`civicshield/docs/MODULES.md`](civicshield/docs/MODULES.md).
 | Reports | ![Reports](civicshield/docs/screenshots/modules/20-reports.png) |
 | Settings | ![Settings](civicshield/docs/screenshots/modules/21-settings.png) |
 
+## ARTEX detection pack
+
+AiDR ships a detection pack for the ARTEX agentic offensive framework:
+behavioral correlation rules (password spraying, machine-speed web probing,
+web-shell behavior, webhook/OAST egress, secret-file access bursts, ARTEX
+default user agents and probe markers), six new YARA rules for JSP/ASPX/SQL-log
+web shells and secret harvesting, and a scheduled YARA scan every 12 hours.
+See [`civicshield/docs/ARTEX_DETECTION.md`](civicshield/docs/ARTEX_DETECTION.md).
+
 ## Screens
 
 **Overview** — assets in scope, critical/high findings, vulnerabilities,

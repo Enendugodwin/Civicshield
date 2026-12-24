@@ -274,25 +274,44 @@ def compute(db: Session) -> Dict[str, Any]:
                    .filter(SecurityEvent.ts >= day_ago,
                            (SecurityEvent.source == "yara") | (SecurityEvent.category == "yara"))
                    .scalar() or 0)
+    yara_last_scan = 0.0
+    try:
+        from app.avds.models import AVDSJob
+        last_job = (db.query(AVDSJob)
+                    .filter(AVDSJob.job_type == "YARA_SCAN", AVDSJob.status == "succeeded")
+                    .order_by(AVDSJob.updated_at.desc()).first())
+        if last_job is not None:
+            yara_last_scan = float(last_job.completed_at or last_job.updated_at or 0)
+    except Exception:  # noqa: BLE001
+        pass
+    yara_scan_fresh = bool(yara_last_scan and (now - yara_last_scan) <= 86400)
     yara_score = (100 * yara_enabled / yara_total) if yara_total else 0
     yara_gaps: List[str] = []
     if yara_total == 0:
         yara_gaps.append("No YARA rules loaded")
     elif yara_enabled < yara_total:
         yara_gaps.append(f"{yara_total - yara_enabled} YARA rule(s) disabled")
-    if yara_enabled and yara_events == 0:
-        yara_gaps.append("No YARA scan event in the last 24h — schedule or run a file scan")
+    if yara_enabled and not yara_scan_fresh:
+        yara_gaps.append("No YARA file scan completed in the last 24h — scheduled scan will run automatically")
+        yara_score = min(yara_score, 85)
     yara_int = _integration(
         ident="yara", name="YARA file scanning", category="Detection",
         covers=["detect", "triage"], score=yara_score,
         caps={"detect": yara_enabled > 0, "triage": yara_enabled > 0,
               "respond": yara_enabled > 0, "verify": yara_enabled > 0},
-        evidence=[f"{yara_enabled}/{yara_total} built-in / custom rules enabled",
-                  f"{yara_events} YARA match event(s) in 24h"],
+        evidence=[
+            f"{yara_enabled}/{yara_total} built-in / custom rules enabled",
+            f"{yara_events} YARA match event(s) in 24h · last scan "
+            + (f"{round((now - yara_last_scan) / 60)}m ago" if yara_last_scan else "never"),
+        ],
         metrics={"rules_enabled": int(yara_enabled), "rules_total": int(yara_total),
-                 "matches_24h": int(yara_events)},
+                 "matches_24h": int(yara_events),
+                 "last_scan_at": yara_last_scan,
+                 "scan_fresh_24h": yara_scan_fresh},
         gaps=yara_gaps,
-        next_step=("Run a YARA scan from Detections / YARA" if yara_enabled
+        next_step=("Scheduled YARA scan is automatic (every 12h) — run one now from Detection / YARA"
+                   if yara_enabled and not yara_scan_fresh else
+                   "Keep YARA rules enabled and scans scheduled" if yara_enabled
                    else "Enable or seed YARA rules"),
         tab="detections",
         description="Allowlisted YARA rules scanned on enrolled hosts; matches become AiDR events and correlate into incidents.",

@@ -64,6 +64,7 @@ class SettingsIn(BaseModel):
     custom_actions: Optional[List[str]] = None
     custom_min_severity: Optional[str] = None
     collect_interval_seconds: Optional[int] = None
+    yara_scan_interval_seconds: Optional[int] = None
     retention_days: Optional[int] = None
 
 

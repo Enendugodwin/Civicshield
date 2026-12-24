@@ -45,6 +45,14 @@ descriptions are in [`docs/MODULES.md`](docs/MODULES.md).
 | Reports | ![Reports](docs/screenshots/modules/20-reports.png) |
 | Settings | ![Settings](docs/screenshots/modules/21-settings.png) |
 
+## ARTEX detection pack
+
+AiDR includes behavioral correlation rules and YARA rules for the ARTEX
+agentic offensive framework (password spraying, machine-speed web probing,
+web-shell behavior, webhook/OAST egress, secret-file access bursts, default
+agent user agents/probe markers). See
+[`docs/ARTEX_DETECTION.md`](docs/ARTEX_DETECTION.md).
+
 ## Quickstart
 
 Recommended (app + PostgreSQL):

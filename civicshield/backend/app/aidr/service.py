@@ -49,8 +49,10 @@ DEFAULT_SETTINGS = {
     "aidr.custom_actions": "block_ip,quarantine_file",
     "aidr.custom_min_severity": "high",
     "aidr.collect_interval_seconds": "60",
+    "aidr.yara_scan_interval_seconds": "43200",
     "aidr.retention_days": "30",
     "aidr.last_collect": "0",
+    "aidr.last_yara_scan": "0",
     "aidr.last_prune": "0",
 }
 
@@ -284,12 +286,139 @@ BUILTIN_YARA: List[Dict[str, Any]] = [
     2 of them
 }''',
     },
+    {
+        "name": "AIDR_ARTEX_Agent_Strings",
+        "description": "ARTEX agentic offensive framework markers: default user agents, probe files and webhook callbacks.",
+        "severity": "high",
+        "tags": ["artex", "agentic-offensive-framework", "c2"],
+        "source": r'''rule AIDR_ARTEX_Agent_Strings : artex {
+  meta:
+    severity = "high"
+    description = "ARTEX default user agents, probe file names and callback domains"
+    author = "CivicShield AiDR"
+  strings:
+    $a = "artex-enrich/" nocase
+    $b = "artex-probe-" nocase
+    $c = "User-Agent: norma/" nocase
+    $d = "webhook.site" nocase
+    $e = "oast.pro" nocase
+    $f = "interact.sh" nocase
+    $g = "burpcollaborator.net" nocase
+  condition:
+    any of them
+}''',
+    },
+    {
+        "name": "AIDR_JSP_Webshell",
+        "description": "JavaServer Pages webshell primitives used for persistence after web exploitation.",
+        "severity": "critical",
+        "tags": ["webshell", "jsp", "persistence"],
+        "source": r'''rule AIDR_JSP_Webshell : webshell jsp {
+  meta:
+    severity = "critical"
+    description = "JSP webshell command execution primitives"
+    author = "CivicShield AiDR"
+  strings:
+    $a = "Runtime.getRuntime().exec" nocase
+    $b = "ProcessBuilder" nocase
+    $c = "request.getParameter(" nocase
+    $d = "defineClass(" nocase
+    $e = "javax.servlet" nocase
+    $f = "<% " nocase
+  condition:
+    2 of them
+}''',
+    },
+    {
+        "name": "AIDR_ASPX_Webshell",
+        "description": "ASP.NET webshell command execution and upload primitives.",
+        "severity": "critical",
+        "tags": ["webshell", "aspx", "persistence"],
+        "source": r'''rule AIDR_ASPX_Webshell : webshell aspx {
+  meta:
+    severity = "critical"
+    description = "ASPX webshell command execution strings"
+    author = "CivicShield AiDR"
+  strings:
+    $a = "Request.Form[" nocase
+    $b = "System.Diagnostics.Process" nocase
+    $c = "cmd.exe /c" nocase
+    $d = "eval(Request" nocase
+    $e = "Server.CreateObject" nocase
+    $f = "SaveAs(" nocase
+  condition:
+    2 of them
+}''',
+    },
+    {
+        "name": "AIDR_SQL_Log_Webshell",
+        "description": "MySQL general_log file poisoning used to write a webshell into a web-accessible path.",
+        "severity": "critical",
+        "tags": ["webshell", "sql", "artex"],
+        "source": r'''rule AIDR_SQL_Log_Webshell : webshell sql {
+  meta:
+    severity = "critical"
+    description = "SQL log poisoning into script file for webshell execution"
+    author = "CivicShield AiDR"
+  strings:
+    $a = "SET GLOBAL general_log_file" nocase
+    $b = "general_log_file =" nocase
+    $c = "SET GLOBAL general_log = 1" nocase
+    $d = "SELECT '<%" nocase
+    $e = "SELECT '<?php" nocase
+  condition:
+    any of them
+}''',
+    },
+    {
+        "name": "AIDR_Secret_Harvester",
+        "description": "Credential and secret file harvesting commands and cloud metadata access.",
+        "severity": "high",
+        "tags": ["credential-access", "secret-harvesting", "artex"],
+        "source": r'''rule AIDR_Secret_Harvester : credential_access {
+  meta:
+    severity = "high"
+    description = "Secret file access and cloud metadata credential theft"
+    author = "CivicShield AiDR"
+  strings:
+    $a = "/etc/shadow" nocase
+    $b = ".aws/credentials" nocase
+    $c = "/.kube/config" nocase
+    $d = "/etc/ssh/" nocase
+    $e = "169.254.169.254" nocase
+    $f = ".pgpass" nocase
+    $g = "wp-config.php" nocase
+    $h = "appsettings.json" nocase
+  condition:
+    2 of them
+}''',
+    },
+    {
+        "name": "AIDR_WebRoot_Script_Drop",
+        "description": "Script file written under a web root path - possible web shell upload.",
+        "severity": "high",
+        "tags": ["webshell", "file-drop", "artex"],
+        "source": r'''rule AIDR_WebRoot_Script_Drop : webshell file {
+  meta:
+    severity = "high"
+    description = "Script file in web root written by a process"
+    author = "CivicShield AiDR"
+  strings:
+    $a = "/var/www/html/" nocase
+    $b = "/usr/share/nginx/html/" nocase
+    $c = "\\inetpub\\wwwroot\\" nocase
+    $d = ".jsp" nocase
+    $e = ".aspx" nocase
+    $f = ".php" nocase
+  condition:
+    2 of them
+}''',
+    },
 ]
 
 
 def seed_builtin_yara(db: Session) -> int:
-    if db.query(YaraRule).filter(YaraRule.builtin == 1).count() > 0:
-        return 0
+    # Always add missing built-ins so new detection packs reach existing tenants.
     now = _now()
     added = 0
     for item in BUILTIN_YARA:
@@ -318,7 +447,32 @@ _SUSPICIOUS_PATTERNS = [
     (re.compile(r"(?i)wmic[^\n]{0,60}process[^\n]{0,30}call\s+create"), "wmic_process_create"),
     (re.compile(r"(?i)reg\s+add[^\n]{0,80}\\\\run\b"), "registry_run_persistence"),
     (re.compile(r"(?i)/dev/tcp/|nc\s+-e\s+/bin/(ba)?sh"), "reverse_shell"),
+    # ---- ARTEX agentic offensive framework detection pack -----------------
+    (re.compile(r"(?i)artex-enrich/|\bnorma/\d"), "artex_user_agent"),
+    (re.compile(r"(?i)artex-probe-[a-z0-9_.-]*"), "artex_probe_marker"),
+    (re.compile(r"(?i)\b(w3wp\.exe|httpd|apache2|nginx|lighttpd|php-fpm|php-cgi|tomcat|jetty|wildfly|java|node)\b[^\n]{0,200}\b(sh|bash|dash|cmd\.exe|powershell(?:\.exe)?|pwsh(?:\.exe)?|curl|wget|ncat|nc|certutil(?:\.exe)?|python3?|perl)\b"), "web_server_spawn_shell"),
+    (re.compile(r"(?i)(set\s+global\s+general_log\s*=\s*(?:1|on)|general_log_file[^\n]{0,160}\.(?:php\d?|phtml|jsp|jspx|asp|aspx|ashx|asmx)\b)"), "sql_log_webshell_write"),
+    (re.compile(r"(?i)(?:/var/www(?:/html)?|/usr/share/nginx/html|/srv/www|/opt/www|\\inetpub\\wwwroot)[^\n]{0,160}\.(?:php\d?|phtml|jsp|jspx|asp|aspx|ashx|asmx)\b"), "webroot_script_write"),
+    (re.compile(r"(?i)\b(cat|head|tail|less|more|strings|grep|awk|sed|copy-item|get-content|type)\b[^\n]{0,180}(?:\.env\b|/etc/shadow\b|id_rsa\b|id_ecdsa\b|id_ed25519\b|\.aws/credentials|\.azure/|\.kube/config|\.git-credentials|\.pgpass|wp-config\.php|web\.config|appsettings\.json)"), "credential_file_access"),
+    (re.compile(r"(?i)(?:webhook\.site|oast\.(?:pro|fun|live|me)|interact\.sh|burpcollaborator\.net|requestbin\.(?:com|net)|pipedream\.net|hookbin\.com|canarytokens\.(?:com|org))"), "webhook_egress"),
 ]
+_ARTEX_STRONG_ACTIONS = {
+    "artex_user_agent", "artex_probe_marker", "web_server_spawn_shell",
+    "sql_log_webshell_write", "webroot_script_write", "credential_file_access",
+    "webhook_egress",
+}
+_ARTEX_SEVERITY = {
+    "artex_user_agent": "high", "artex_probe_marker": "high",
+    "web_server_spawn_shell": "critical", "sql_log_webshell_write": "critical",
+    "webroot_script_write": "high", "credential_file_access": "high",
+    "webhook_egress": "high",
+}
+_ARTEX_CATEGORY = {
+    "artex_user_agent": "artex", "artex_probe_marker": "artex",
+    "web_server_spawn_shell": "execution", "sql_log_webshell_write": "webshell",
+    "webroot_script_write": "webshell", "credential_file_access": "credential_access",
+    "webhook_egress": "command_and_control",
+}
 _PRIVATE_NET = re.compile(r"^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|::1$|fe80:|fc|fd)")
 
 
@@ -524,10 +678,22 @@ def normalize_event(item: Dict[str, Any], *, asset_id: str = "", agent_id: str =
     # Suspicious command detection on any process/auth message.
     full_text = " ".join(x for x in (ev.get("message"), ev.get("process"), ev.get("file_path")) if x)
     sus = _suspicious(full_text)
-    if sus and ev["severity"] in ("info", "low", "medium") and ev["category"] in ("process", "system", "auth", "privilege", "general"):
+    strong = sus in _ARTEX_STRONG_ACTIONS
+    keep_action = ev.get("action") in ("yara_match", "defender_malware_detected",
+                                       "audit_log_cleared", "service_installed")
+    if sus and not keep_action and (
+            strong or (ev["severity"] in ("info", "low", "medium")
+                       and ev["category"] in ("process", "system", "auth", "privilege",
+                                              "general", "web", "http", "network"))):
         ev["action"] = sus
-        ev["category"] = ev["category"] if ev["category"] not in ("general", "system") else "process"
-        ev["severity"] = "high"
+        if strong:
+            ev["category"] = _ARTEX_CATEGORY.get(sus, "execution")
+            ev["severity"] = _ARTEX_SEVERITY.get(sus, "high")
+            if not ev.get("process") and sus == "web_server_spawn_shell":
+                ev["process"] = (ev.get("message") or "")[:300]
+        else:
+            ev["category"] = ev["category"] if ev["category"] not in ("general", "system") else "process"
+            ev["severity"] = "high"
     if ev.get("action") == "ssh_login" and ev.get("outcome") == "failure":
         ev["severity"] = "medium"
     if ev.get("action") == "windows_logon" and ev.get("outcome") == "success":
@@ -750,8 +916,12 @@ def _propose_for_event(db: Session, inc: Incident, ev: SecurityEvent, actor: str
     elif ev.category == "malware" and ev.action == "defender_malware_detected":
         if ev.file_path:
             proposals.append(("quarantine_file", ev.file_path, {}, "Malware detected by endpoint protection"))
+    if ev.action in ("webroot_script_write", "sql_log_webshell_write") and ev.file_path:
+        proposals.append(("quarantine_file", ev.file_path, {}, f"Dropped script from {ev.action}"))
     if ev.src_ip and not _is_private_ip(ev.src_ip):
-        if (ev.category == "auth" and ev.outcome in ("failure", "success")) or "ioc" in (inc.dedupe_key or "") or "indicator" in (inc.dedupe_key or ""):
+        if ((ev.category in ("auth", "web", "http", "network") and ev.outcome in ("failure", "success"))
+                or ev.action in ("web_probe_burst", "artex_user_agent", "artex_probe_marker")
+                or "ioc" in (inc.dedupe_key or "") or "indicator" in (inc.dedupe_key or "")):
             proposals.append(("block_ip", ev.src_ip, {}, f"Hostile source IP from {ev.action or ev.category}"))
     if ev.action in ("suspicious_powershell", "remote_script_pipe_exec", "reverse_shell", "credential_theft_tool",
                      "suspicious_certutil_download", "wmic_process_create", "shadow_copy_deletion"):
@@ -869,11 +1039,85 @@ def correlate_events(db: Session, rows: List[SecurityEvent], actor: str = "aidr"
                              SecurityEvent.outcome == "failure",
                              SecurityEvent.ts >= since, SecurityEvent.ts <= ev.ts + 5)
                      .scalar() or 0)
-            if fails >= 5:
+            # Password spraying: one source fails across several accounts rapidly
+            # (ARTEX / hydra / medusa / ncrack style credential attacks).
+            spray_since = ev.ts - 600
+            spray_rows = (db.query(SecurityEvent.username)
+                          .filter(SecurityEvent.src_ip == ev.src_ip,
+                                  SecurityEvent.category == "auth",
+                                  SecurityEvent.outcome == "failure",
+                                  SecurityEvent.ts >= spray_since,
+                                  SecurityEvent.ts <= ev.ts + 5,
+                                  SecurityEvent.username != "")
+                          .all())
+            spray_users = {str(u).strip() for (u,) in spray_rows if str(u).strip()}
+            if len(spray_users) >= 4 and fails >= 5:
+                sev2 = "critical" if len(spray_users) >= 8 or fails >= 15 else "high"
+                inc = _upsert_incident(
+                    db, ev, f"spray:{ev.agent_id}:{ev.src_ip}",
+                    f"Password spraying on {host} from {ev.src_ip} "
+                    f"({len(spray_users)} accounts, {fails} failures in 5m)",
+                    sev2, "auth", actor)
+            elif fails >= 5:
                 sev2 = "critical" if fails >= 10 else "high"
                 inc = _upsert_incident(db, ev, f"brute:{ev.agent_id}:{ev.src_ip}",
                                        f"Authentication brute force on {host} from {ev.src_ip} ({fails} failures)",
                                        sev2, "auth", actor)
+        # ARTEX agentic offensive framework signatures ---------------------
+        if inc is None and ev.action in ("artex_user_agent", "artex_probe_marker"):
+            label = ("ARTEX default user agent" if ev.action == "artex_user_agent"
+                     else "ARTEX probe file marker")
+            inc = _upsert_incident(
+                db, ev, f"artex_marker:{ev.action}:{ev.agent_id}:{ev.src_ip or ev.file_path or ev.username}",
+                f"{label} observed on {host}" + (f" from {ev.src_ip}" if ev.src_ip else ""),
+                "high", "artex", actor)
+        if inc is None and ev.action in ("web_server_spawn_shell", "sql_log_webshell_write",
+                                         "webroot_script_write", "webhook_egress"):
+            labels = {
+                "web_server_spawn_shell": "Web server process spawned a shell or downloader",
+                "sql_log_webshell_write": "SQL general_log used to write a webshell",
+                "webroot_script_write": "Script file dropped in web root",
+                "webhook_egress": "Suspicious webhook / OAST callback egress",
+            }
+            sev2 = ("critical" if ev.action in ("web_server_spawn_shell", "sql_log_webshell_write")
+                    else "high")
+            ident = ev.src_ip or ev.file_path or (ev.process or "")[:120] or ev.username or "unknown"
+            inc = _upsert_incident(
+                db, ev, f"artex_behavior:{ev.action}:{ev.agent_id}:{ident}",
+                f"{labels[ev.action]} on {host}", sev2, "artex", actor)
+        if inc is None and ev.action == "credential_file_access":
+            since_secret = ev.ts - 600
+            secret_count = (db.query(func.count(SecurityEvent.id))
+                            .filter(SecurityEvent.agent_id == ev.agent_id,
+                                    SecurityEvent.action == "credential_file_access",
+                                    SecurityEvent.ts >= since_secret,
+                                    SecurityEvent.ts <= ev.ts + 5)
+                            .scalar() or 0)
+            if secret_count >= 3:
+                title = f"Secret-file access burst on {host} ({secret_count} accesses in 10m)"
+                sev2 = "critical"
+            else:
+                title = f"Credential/secret file access on {host}"
+                sev2 = "high"
+            inc = _upsert_incident(
+                db, ev, f"secret_access:{ev.agent_id}:{int(ev.ts // 3600)}",
+                title, sev2, "credential_access", actor)
+        if inc is None and ev.category in ("web", "http", "proxy", "waf") and ev.src_ip:
+            since_web = ev.ts - 60
+            web_cats = ("web", "http", "proxy", "waf")
+            reqs = (db.query(func.count(SecurityEvent.id))
+                    .filter(SecurityEvent.src_ip == ev.src_ip,
+                            SecurityEvent.category.in_(web_cats),
+                            SecurityEvent.ts >= since_web,
+                            SecurityEvent.ts <= ev.ts + 5)
+                    .scalar() or 0)
+            if reqs >= 15:
+                sev2 = "critical" if reqs >= 50 else "high"
+                inc = _upsert_incident(
+                    db, ev, f"web_burst:{ev.agent_id}:{ev.src_ip}",
+                    f"Machine-speed web probing on {host} from {ev.src_ip} "
+                    f"({reqs} requests/min)",
+                    sev2, "web", actor)
         if inc is None and ev.category == "auth" and ev.outcome == "success" and ev.src_ip:
             since = ev.ts - 600
             fails = (db.query(func.count(SecurityEvent.id))
@@ -1756,11 +2000,16 @@ def scan_yara(db: Session, actor: str, *, agent_id: str = "", asset_id: str = ""
             break
         payload_rules.append({"name": r.name, "source": src})
         total += len(src)
-    params: Dict[str, Any] = {"rules": payload_rules, "max_files": int(max_files),
-                              "max_bytes": int(max_bytes)}
     clean_paths = [str(p).strip() for p in (paths or []) if str(p).strip()][:8]
-    if clean_paths:
-        params["paths"] = clean_paths
+    if not clean_paths:
+        # Safe default scan roots: staging/temp/web roots, never the CivicShield
+        # source tree (YARA rule strings live there and would self-match).
+        if (getattr(agent, "os", "") or "").lower() == "windows":
+            clean_paths = [r"C:\Users\Public", r"C:\Windows\Temp", r"C:\Temp", r"C:\ProgramData"]
+        else:
+            clean_paths = ["/tmp", "/var/tmp", "/var/www", "/srv/www", "/opt"]
+    params: Dict[str, Any] = {"rules": payload_rules, "max_files": int(max_files),
+                              "max_bytes": int(max_bytes), "paths": clean_paths}
     job = avds_service.create_job(db, agent, "YARA_SCAN", params, actor=actor)
     _audit(db, actor, "aidr.yara.scan_requested",
            f"agent={agent.id} job={job.id} rules={len(payload_rules)} paths={clean_paths}")
@@ -1893,8 +2142,10 @@ def get_settings(db: Session) -> Dict[str, Any]:
         "custom_actions": custom_actions,
         "custom_min_severity": custom_min,
         "collect_interval_seconds": int(float(out.get("collect_interval_seconds", 60) or 60)),
+        "yara_scan_interval_seconds": int(float(out.get("yara_scan_interval_seconds", 43200) or 0)),
         "retention_days": int(float(out.get("retention_days", 30) or 30)),
         "last_collect": float(out.get("last_collect", 0) or 0),
+        "last_yara_scan": float(out.get("last_yara_scan", 0) or 0),
     }
 
 
@@ -1947,6 +2198,14 @@ def update_settings(db: Session, actor: str, patch: Dict[str, Any]) -> Dict[str,
         if val != 0 and not (15 <= val <= 3600):
             raise HTTPException(422, "collect_interval_seconds must be 0 (manual) or 15..3600")
         governance.set_setting(db, "aidr.collect_interval_seconds", str(val), actor)
+    if "yara_scan_interval_seconds" in patch:
+        try:
+            val = int(patch["yara_scan_interval_seconds"])
+        except (TypeError, ValueError):
+            raise HTTPException(422, "yara_scan_interval_seconds must be an integer")
+        if val != 0 and not (300 <= val <= 604800):
+            raise HTTPException(422, "yara_scan_interval_seconds must be 0 (manual) or 300..604800")
+        governance.set_setting(db, "aidr.yara_scan_interval_seconds", str(val), actor)
     if "retention_days" in patch:
         try:
             val = int(patch["retention_days"])
@@ -1981,6 +2240,18 @@ def detections_catalog() -> List[Dict[str, Any]]:
          "description": "Encoded PowerShell, download cradles, credential theft tools, shadow copy deletion, reverse shells."},
         {"id": "COR-IOC", "name": "Threat indicator match", "severity": "critical",
          "description": "Event source IP or file hash matches a recorded ThreatIndicator."},
+        {"id": "COR-SPRAY", "name": "Password spraying", "severity": "high",
+         "description": "5+ failed authentications from one source across 4+ distinct accounts in 10 minutes (8+ accounts escalates to critical)."},
+        {"id": "COR-WEB-BURST", "name": "Machine-speed web probing", "severity": "high",
+         "description": "15+ web/HTTP requests from one source IP within 60 seconds (50+ escalates to critical) - ARTEX-style probing burst."},
+        {"id": "COR-ARTEX-MARKERS", "name": "ARTEX default user agent / probe marker", "severity": "high",
+         "description": "Default ARTEX user agents (artex-enrich/, norma/) or artex-probe-* file names observed in events or logs."},
+        {"id": "COR-WEBSHELL", "name": "ARTEX web shell behavior", "severity": "critical",
+         "description": "Web server process spawning a shell/downloader, SQL general_log webshell writes, script drops in web roots."},
+        {"id": "COR-WEBHOOK-OAST", "name": "Webhook / OAST callback egress", "severity": "high",
+         "description": "Outbound references to webhook.site, interact.sh, Burp Collaborator, oast.pro or similar callback services."},
+        {"id": "COR-SECRET-BURST", "name": "Secret-file access burst", "severity": "high",
+         "description": "Credential/secret file reads (.env, /etc/shadow, keys, cloud creds) - 3+ in 10 minutes escalates to critical."},
     ]
 
 
@@ -2125,6 +2396,44 @@ def _worker_tick(db: Session) -> None:
                     db.rollback()
                 except Exception:
                     pass
+    # scheduled YARA file scans on online EDR agents
+    try:
+        yara_interval = int(float(_setting(db, "aidr.yara_scan_interval_seconds") or 43200))
+    except (TypeError, ValueError):
+        yara_interval = 43200
+    try:
+        last_yara = float(governance.get_setting(db, "aidr.last_yara_scan", 0) or 0)
+    except (TypeError, ValueError):
+        last_yara = 0
+    if yara_interval > 0 and now - last_yara >= yara_interval:
+        enabled_yara = db.query(func.count(YaraRule.id)).filter(YaraRule.enabled == 1).scalar() or 0
+        if enabled_yara:
+            yara_agents = db.query(AVDSAgent).filter(
+                AVDSAgent.revoked == 0, AVDSAgent.status != "uninstalled").all()
+            queued_any = False
+            for ag in yara_agents:
+                try:
+                    if avds_service.effective_status(ag) != "online":
+                        continue
+                    if not avds_service.agent_enabled_modules(ag).get("aidr.edr"):
+                        continue
+                    from app.avds.models import AVDSJob
+                    existing = (db.query(AVDSJob)
+                                .filter(AVDSJob.agent_id == ag.id, AVDSJob.job_type == "YARA_SCAN",
+                                        AVDSJob.status.in_(("queued", "dispatched"))).first())
+                    if existing is not None:
+                        queued_any = True
+                        continue
+                    scan_yara(db, "aidr-worker", agent_id=ag.id, max_files=1000)
+                    queued_any = True
+                except Exception:  # noqa: BLE001
+                    try:
+                        db.rollback()
+                    except Exception:
+                        pass
+            if queued_any:
+                governance.set_setting(db, "aidr.last_yara_scan", now, "aidr-worker")
+                db.commit()
     # automatic AI triage of pending incidents
     try:
         auto_review = _setting(db, "aidr.auto_review") in ("1", "true", "True", "yes")

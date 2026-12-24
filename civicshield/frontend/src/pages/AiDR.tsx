@@ -411,6 +411,7 @@ export default function AiDR() {
       custom_actions: settings.custom_actions ?? [],
       custom_min_severity: settings.custom_min_severity || 'high',
       collect_interval_seconds: Number(settings.collect_interval_seconds),
+      yara_scan_interval_seconds: Number(settings.yara_scan_interval_seconds ?? 43200),
       retention_days: Number(settings.retention_days),
     });
     setSettings(st);
@@ -1564,6 +1565,9 @@ export default function AiDR() {
                 <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
                   <label className="grid gap-1 text-[11px] text-slate-500">Event collection interval (seconds, 0 = manual)
                     <input className="input min-w-0" type="number" min={0} max={3600} value={settings.collect_interval_seconds} onChange={(e) => setSettings({ ...settings, collect_interval_seconds: Number(e.target.value) })} aria-label="Event collection interval" />
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-500">Scheduled YARA scan interval (seconds, 0 = off)
+                    <input className="input min-w-0" type="number" min={0} max={604800} value={settings.yara_scan_interval_seconds ?? 43200} onChange={(e) => setSettings({ ...settings, yara_scan_interval_seconds: Number(e.target.value) })} aria-label="YARA scan interval" />
                   </label>
                   <label className="grid gap-1 text-[11px] text-slate-500">Event retention (days)
                     <input className="input min-w-0" type="number" min={1} max={365} value={settings.retention_days} onChange={(e) => setSettings({ ...settings, retention_days: Number(e.target.value) })} aria-label="Event retention days" />

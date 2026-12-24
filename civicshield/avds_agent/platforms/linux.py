@@ -126,7 +126,7 @@ class LinuxPlatform(BasePlatform):
 
     # ------------------------------------------------------------------ AiDR
     def default_scan_paths(self) -> List[str]:
-        return ["/tmp", "/var/tmp", "/home", "/opt", "/srv"]
+        return ["/tmp", "/var/tmp", "/var/www", "/srv/www", "/opt"]
 
     def _security_relevant(self, ident: str, message: str) -> bool:
         ident = (ident or "").lower()
