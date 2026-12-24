@@ -1199,8 +1199,8 @@ def api_incident_event(iid: int, body: IncidentEventIn, db: Session = Depends(ge
                        authorization: str | None = Header(default=None), x_role: str | None = Header(default=None)):
     require_role("operator", role_of(authorization, x_role))
     _incident_or_404(db, iid)
-    if body.kind not in ("observed", "interpretation", "suggestion", "decision", "evidence"):
-        raise HTTPException(422, "kind must be observed, interpretation, suggestion, decision, or evidence")
+    if body.kind not in ("observed", "interpretation", "suggestion", "decision", "evidence", "note"):
+        raise HTTPException(422, "kind must be observed, interpretation, suggestion, decision, evidence, or note")
     e = IncidentEvent(incident_id=iid, kind=body.kind, detail=body.detail[:2000])
     db.add(e)
     db.commit()
@@ -1290,6 +1290,124 @@ def api_incident_report(iid: int, format: str = "json", db: Session = Depends(ge
     if format != "json":
         raise HTTPException(422, "format must be json or pdf")
     return payload
+
+
+@app.get("/api/incidents/{iid}/handoff")
+def api_incident_handoff(iid: int, db: Session = Depends(get_db)):
+    """War Room handoff package generated from live incident records (markdown)."""
+    detail = api_incident_detail(iid, db)
+    ready = None
+    try:
+        from app.aidr import readiness as aidr_readiness
+        ready = aidr_readiness.compute(db)
+    except Exception:  # noqa: BLE001
+        ready = None
+    events = detail.get("events") or []
+    ai_events = detail.get("ai_events") or []
+    reviews = detail.get("reviews") or []
+    actions = detail.get("actions") or []
+    hosts = detail.get("affected_hosts") or []
+    latest = reviews[0] if reviews else None
+    pending = [a for a in actions if a.get("status") == "pending_approval"]
+    history = [a for a in actions if a.get("status") != "pending_approval"]
+    notes = [e for e in events if e.get("kind") == "note"]
+
+    def _ts(val: Any, fmt: str = "%Y-%m-%d %H:%M UTC") -> str:
+        try:
+            return time.strftime(fmt, time.gmtime(float(val or 0)))
+        except Exception:  # noqa: BLE001
+            return "unknown time"
+
+    lines: List[str] = [f"# CivicShield War Room Handoff — Incident #{detail['id']}", ""]
+    lines.append(f"**Title:** {detail.get('title') or ''}")
+    lines.append(f"**Severity:** {detail.get('severity') or ''} · **Status:** {detail.get('status') or ''} · **AI review:** {detail.get('ai_status') or 'pending'}")
+    lines.append(f"**Commander:** {detail.get('commander') or 'unassigned'} · **Affected hosts:** {', '.join(hosts) if hosts else 'none identified'}")
+    lines.append(f"**Generated:** {_ts(time.time())}")
+    lines.append("")
+    lines.append("## Situation summary")
+    if latest and latest.get("summary"):
+        lines.append(str(latest.get("summary"))[:1500])
+    else:
+        lines.append(detail.get("ai_summary") or
+                     f"Incident #{detail['id']} — {detail.get('title')}. "
+                     f"{len(ai_events)} correlated security event(s), {len(events)} timeline entr{'y' if len(events) == 1 else 'ies'}.")
+    lines.append("")
+    if latest:
+        lines.append("## AI triage")
+        lines.append(f"- Model: {latest.get('model')} · Severity: {latest.get('severity')} · Confidence: {round(float(latest.get('confidence') or 0) * 100)}%")
+        mitre = latest.get("mitre_techniques") or []
+        if mitre:
+            lines.append(f"- MITRE ATT&CK: {', '.join(str(m) for m in mitre)}")
+        for step in (latest.get("next_steps") or [])[:8]:
+            lines.append(f"- Next: {step}")
+        lines.append("")
+    if notes:
+        lines.append("## War Room notes")
+        for e in notes[-20:]:
+            lines.append(f"- {_ts(e.get('ts'), '%H:%M UTC')} — {e.get('detail')}")
+        lines.append("")
+    lines.append("## Timeline")
+    for e in events[-20:]:
+        lines.append(f"- {_ts(e.get('ts'))} [{e.get('kind')}] {e.get('detail')}")
+    if not events:
+        lines.append("- No timeline entries recorded.")
+    lines.append("")
+    lines.append("## Evidence highlights")
+    for ev in ai_events[:8]:
+        msg = str(ev.get("message") or "").replace("\n", " ")[:260]
+        lines.append(f"- {_ts(ev.get('ts'))} [{ev.get('severity')}] {ev.get('source')} "
+                     f"{ev.get('action') or ev.get('category')} on {ev.get('hostname') or 'host'}: {msg}")
+    if not ai_events:
+        lines.append("- No correlated security events.")
+    lines.append("")
+    lines.append("## Response actions")
+    if pending:
+        lines.append("Pending approval:")
+        for a in pending:
+            lines.append(f"- #{a.get('id')} {a.get('action_type')} {a.get('target')} — {a.get('reason') or ''} ({a.get('status')})")
+    if history:
+        lines.append("History:")
+        for a in history[:15]:
+            lines.append(f"- #{a.get('id')} {a.get('action_type')} {a.get('target')} — {a.get('status')} · approved by {a.get('approved_by') or '-'}")
+    if not pending and not history:
+        lines.append("- No response actions recorded.")
+    lines.append("")
+    if ready:
+        overall = ready.get("overall") or {}
+        layers = overall.get("layers") or {}
+        lines.append("## Control readiness")
+        lines.append(f"- Overall: {overall.get('score')}% ({overall.get('grade')}) · "
+                     f"{overall.get('connected')} connected, {overall.get('partial')} partial, {overall.get('missing')} gaps")
+        if layers:
+            lines.append("- " + " · ".join(f"{v.get('label')}: {v.get('score')}%" for v in layers.values()))
+        agents = ready.get("agents") or []
+        for a in agents[:8]:
+            if hosts and not any(str(a.get("hostname") or "") == str(h) or str(h) in str(a.get("hostname") or "") for h in hosts):
+                continue
+            lines.append(f"- Agent {a.get('hostname')}: {'online' if a.get('online') else 'offline'}, "
+                         f"events 24h {a.get('events_24h')}, EDR {'on' if a.get('edr') else 'off'}, "
+                         f"response {'on' if a.get('response') else 'off'}, firewall {'on' if a.get('firewall') else 'off'}")
+        lines.append("")
+    lines.append("## Open items")
+    open_items: List[str] = []
+    if pending:
+        open_items.append(f"{len(pending)} response action(s) awaiting operator approval.")
+    if detail.get("status") in ("open", "contained"):
+        open_items.append(f"Incident is still {detail.get('status')} — confirm containment and resolve when cleared.")
+    if detail.get("ai_status") in ("", "pending"):
+        open_items.append("Run AI triage to attach a review and recommended actions.")
+    for n in notes[-3:]:
+        open_items.append(f"Follow up on note: {n.get('detail')}")
+    if open_items:
+        for item in open_items:
+            lines.append(f"- {item}")
+    else:
+        lines.append("- No open items recorded.")
+    lines.append("")
+    lines.append("_Generated from live CivicShield records. No timestamps or evidence were invented._")
+    return {"incident_id": detail["id"], "title": detail.get("title"),
+            "generated_at": time.time(), "markdown": "\n".join(lines),
+            "readiness": ready.get("overall") if ready else None}
 
 
 @app.get("/api/audit")

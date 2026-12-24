@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page, download } from '../components/ui';
 
-const KINDS = ['observed', 'evidence', 'interpretation', 'suggestion', 'decision'];
+const KINDS = ['observed', 'evidence', 'interpretation', 'suggestion', 'decision', 'note'];
 const ACTION_TYPES = [
   'block_ip', 'unblock_ip', 'kill_process', 'quarantine_file', 'restore_file',
   'isolate_host', 'restore_host',

@@ -372,3 +372,41 @@ def test_war_room_conversation_incident_scoped():
             db.commit()
         finally:
             db.close()
+
+
+def test_war_room_notes_and_handoff():
+    inc = client.post("/api/incidents", headers=OP,
+                      json={"title": "Handoff Test Incident", "severity": "high"}).json()
+    iid = inc["id"]
+    try:
+        note = client.post(f"/api/incidents/{iid}/events", headers=OP,
+                           json={"kind": "note", "detail": "War room note: blocked source at edge"})
+        assert note.status_code == 201, note.text
+        assert note.json()["kind"] == "note"
+        bad_kind = client.post(f"/api/incidents/{iid}/events", headers=OP,
+                               json={"kind": "invalid-kind", "detail": "x"})
+        assert bad_kind.status_code == 422
+
+        handoff = client.get(f"/api/incidents/{iid}/handoff", headers=OP)
+        assert handoff.status_code == 200, handoff.text
+        d = handoff.json()
+        assert d["incident_id"] == iid and d["title"] == "Handoff Test Incident"
+        md = d["markdown"]
+        assert "# CivicShield War Room Handoff" in md
+        assert "Handoff Test Incident" in md
+        assert "## War Room notes" in md and "blocked source at edge" in md
+        assert "## Control readiness" in md and "## Open items" in md
+        assert "## Evidence highlights" in md and "## Response actions" in md
+        assert d["readiness"] and "score" in d["readiness"]
+        assert client.get("/api/incidents/999999/handoff", headers=OP).status_code == 404
+    finally:
+        db = SessionLocal()
+        try:
+            from app.models.models import Incident, IncidentEvent
+            db.query(IncidentEvent).filter(IncidentEvent.incident_id == iid).delete(synchronize_session=False)
+            row = db.get(Incident, iid)
+            if row is not None:
+                db.delete(row)
+            db.commit()
+        finally:
+            db.close()

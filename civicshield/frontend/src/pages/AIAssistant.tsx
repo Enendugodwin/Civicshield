@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity, AlertTriangle, Bot, Check, ChevronRight, Clock, Copy, Download, FileSearch, Flame,
@@ -6,7 +7,7 @@ import {
   ShieldAlert, ShieldCheck, Siren, Sparkles, Square, Trash2, Unlock, Upload, X,
 } from 'lucide-react';
 import { api } from '../api';
-import { Badge, Err, Page } from '../components/ui';
+import { Badge, Err, Page, download } from '../components/ui';
 
 const SUGGESTIONS = [
   'Give me an overview of my environment.',
@@ -124,6 +125,12 @@ export default function AIAssistant() {
   const [warBusy, setWarBusy] = useState<string | null>(null);
   const [warNotice, setWarNotice] = useState('');
   const [warSettings, setWarSettings] = useState<any>(null);
+  const [warNotes, setWarNotes] = useState('');
+  const [warReadiness, setWarReadiness] = useState<any>(null);
+  const [warHandoff, setWarHandoff] = useState<any>(null);
+  const [warHandoffOpen, setWarHandoffOpen] = useState(false);
+  const [warHandoffBusy, setWarHandoffBusy] = useState(false);
+  const [warHandoffCopied, setWarHandoffCopied] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -406,17 +413,24 @@ export default function AIAssistant() {
     finally { if (!silent) setWarLoading(false); }
   }, []);
 
+  const loadWarReadiness = useCallback(async () => {
+    try { setWarReadiness(await api.get('/api/aidr/readiness')); } catch { /* optional */ }
+  }, []);
+
   useEffect(() => { loadWarIncidents(); }, [loadWarIncidents]);
   useEffect(() => {
     if (mode !== 'war') return;
     api.get('/api/aidr/settings').then(setWarSettings).catch(() => {});
-  }, [mode]);
+    loadWarReadiness();
+  }, [mode, loadWarReadiness]);
 
   useEffect(() => {
     if (mode !== 'war' || !warIncidentId) return;
     let cancelled = false;
-    setWarDetail(null); setWarNotice(''); setMsgs([]); setGone(false); setErr('');
+    setWarDetail(null); setWarNotice(''); setWarNotes(''); setMsgs([]); setGone(false); setErr('');
+    setWarHandoff(null); setWarHandoffOpen(false); setWarHandoffCopied(false);
     loadWarDetail(warIncidentId, false);
+    loadWarReadiness();
     (async () => {
       try {
         const list: any = await api.get('/api/ai/conversations');
@@ -448,6 +462,24 @@ export default function AIAssistant() {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [mode, warIncidentId, warLive, loadWarDetail, loadWarIncidents]);
+
+  useEffect(() => {
+    if (mode !== 'war' || !warIncidentId) return;
+    const timer = window.setInterval(() => loadWarReadiness(), 30000);
+    return () => window.clearInterval(timer);
+  }, [mode, warIncidentId, loadWarReadiness]);
+
+  useEffect(() => {
+    if (!warHandoffOpen) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setWarHandoffOpen(false); };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [warHandoffOpen]);
 
   const switchMode = (next: 'chat' | 'war') => {
     if (next === mode) return;
@@ -505,6 +537,98 @@ export default function AIAssistant() {
       await loadWarIncidents();
     } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setWarBusy(null); }
   };
+
+  const addWarNote = async () => {
+    const text = warNotes.trim();
+    if (!text || !warIncidentId || warBusy) return;
+    setErr(''); setWarNotice(''); setWarBusy('note');
+    try {
+      await api.post(`/api/incidents/${warIncidentId}/events`, { kind: 'note', detail: text });
+      setWarNotes('');
+      setWarNotice('Note added to the incident timeline.');
+      await loadWarDetail(warIncidentId, true);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setWarBusy(null); }
+  };
+
+  const proposeWarAction = async (action_type: string, target: string, reason: string) => {
+    if (!warIncidentId || warBusy) return;
+    setErr(''); setWarNotice(''); setWarBusy('propose');
+    try {
+      const row: any = await api.post('/api/aidr/actions', {
+        action_type, target, reason, incident_id: warIncidentId, asset_id: '', agent_id: '',
+      });
+      setWarNotice(`Action #${row.id} (${row.action_type} ${row.target}) proposed and pending approval.`);
+      await loadWarDetail(warIncidentId, true);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setWarBusy(null); }
+  };
+
+  const generateWarHandoff = async () => {
+    if (!warIncidentId || warHandoffBusy) return;
+    setErr(''); setWarHandoffBusy(true); setWarHandoffCopied(false);
+    try {
+      const d: any = await api.get(`/api/incidents/${warIncidentId}/handoff`);
+      setWarHandoff(d);
+      setWarHandoffOpen(true);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setWarHandoffBusy(false); }
+  };
+
+  const downloadWarHandoff = () => {
+    if (!warHandoff) return;
+    const blob = new Blob([warHandoff.markdown || ''], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `incident-${warHandoff.incident_id ?? warIncidentId}-handoff.md`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  const copyWarHandoff = async () => {
+    if (!warHandoff?.markdown) return;
+    try {
+      await navigator.clipboard.writeText(warHandoff.markdown);
+      setWarHandoffCopied(true);
+      setTimeout(() => setWarHandoffCopied(false), 1400);
+    } catch { setErr('Clipboard unavailable in this browser.'); }
+  };
+
+  const warNotesList = useMemo(
+    () => (warDetail?.events ?? []).filter((e: any) => e.kind === 'note').slice(-6).reverse(),
+    [warDetail]);
+  const warQuickActions = useMemo(() => {
+    const out: { action_type: string; target: string; reason: string }[] = [];
+    const seen = new Set<string>();
+    const actions = warDetail?.actions ?? [];
+    const isExternal = (ip: string) => /^\d{1,3}(\.\d{1,3}){3}$/.test(ip)
+      && !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(ip)
+      && ip !== '84.12.76.63';
+    const add = (t: string, target: string, reason: string) => {
+      if (!t || !target) return;
+      const key = `${t}:${target}`;
+      if (seen.has(key)) return;
+      if (actions.some((a: any) => a.action_type === t && String(a.target).toLowerCase() === target.toLowerCase()
+        && ['pending_approval', 'queued', 'succeeded'].includes(a.status))) return;
+      if (t === 'block_ip' && !isExternal(target)) return;
+      seen.add(key);
+      out.push({ action_type: t, target, reason });
+    };
+    const events = warDetail?.ai_events ?? [];
+    const ips: string[] = [];
+    for (const ev of events) {
+      if (ev.src_ip && isExternal(String(ev.src_ip)) && !ips.includes(String(ev.src_ip))) {
+        if (ips.length < 2) ips.push(String(ev.src_ip));
+      }
+      if ((ev.category === 'yara' || ev.source === 'yara') && ev.file_path) {
+        add('quarantine_file', String(ev.file_path), `YARA match ${ev.rule_name || ''}`);
+      }
+    }
+    for (const ip of ips) add('block_ip', ip, 'Source IP observed in incident evidence');
+    for (const rec of (warDetail?.reviews?.[0]?.recommended_actions ?? []).slice(0, 4)) {
+      if (rec?.action_type === 'block_ip' && rec.target) add('block_ip', String(rec.target), rec.reason || 'AI recommended');
+      if (rec?.action_type === 'quarantine_file' && rec.target) add('quarantine_file', String(rec.target), rec.reason || 'AI recommended');
+    }
+    if ((warDetail?.affected_hosts ?? []).length > 0) add('isolate_host', 'host', 'Isolate affected host via AVDS response module');
+    return out.slice(0, 6);
+  }, [warDetail]);
 
   const activeWarCount = warIncidents.filter((i: any) => ['open', 'contained'].includes(String(i.status))).length;
 
@@ -842,7 +966,7 @@ export default function AIAssistant() {
                 <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => setWarLive((v) => !v)} aria-pressed={warLive} title={warLive ? 'Pause live refresh' : 'Resume live refresh'}>
                   {warLive ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />} {warLive ? 'Live' : 'Paused'}
                 </button>
-                <button type="button" className="btn-sec !min-h-[32px] !px-2 !py-1" onClick={() => warIncidentId && loadWarDetail(warIncidentId)} aria-label="Refresh incident"><RefreshCw size={12} aria-hidden="true" /></button>
+                <button type="button" className="btn-sec !min-h-[32px] !px-2 !py-1" onClick={() => { if (warIncidentId) { loadWarDetail(warIncidentId); loadWarReadiness(); } }} aria-label="Refresh incident"><RefreshCw size={12} aria-hidden="true" /></button>
               </div>
             </div>
             <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
@@ -886,6 +1010,41 @@ export default function AIAssistant() {
               </div>
             )}
           </div>
+
+          {warReadiness && (
+            <div className="grid gap-2 rounded-lg border border-line/60 bg-white/[0.02] p-2.5">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <ShieldCheck size={13} className="text-accent-soft" aria-hidden="true" />
+                <span className="font-semibold uppercase tracking-wide text-slate-400">Control readiness</span>
+                <span className="font-mono text-[12px] text-slate-100">{warReadiness.overall?.score ?? 0}/100</span>
+                <span className="text-[10.5px] text-slate-500">{warReadiness.overall?.grade} · {warReadiness.overall?.connected} connected · {warReadiness.overall?.missing} gaps</span>
+                <Link to="/aidr?tab=readiness" className="ml-auto text-[10.5px] text-accent-soft hover:underline">Open readiness</Link>
+              </div>
+              <div className="grid gap-1.5 sm:grid-cols-4">
+                {Object.entries(warReadiness.overall?.layers ?? {}).map(([key, layer]: any) => (
+                  <div key={key} className="min-w-0">
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500"><span className="truncate">{layer.label}</span><span className="font-mono text-slate-300">{layer.score}%</span></div>
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-white/[0.06]">
+                      <div className="h-full rounded-full" style={{ width: `${layer.score}%`, background: layer.score >= 80 ? '#2dd4bf' : layer.score > 0 ? '#facc15' : '#64748b' }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {(() => {
+                const hosts = warDetail?.affected_hosts ?? [];
+                const matched = (warReadiness.agents ?? []).filter((a: any) => hosts.includes(a.hostname));
+                return matched.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 text-[10.5px] text-slate-500">
+                    {matched.map((a: any) => (
+                      <span key={a.id} className="rounded border border-line/60 px-1.5 py-0.5 font-mono">
+                        {a.hostname}: {a.online ? 'online' : 'offline'} · EDR {a.edr ? 'on' : 'off'} · response {a.response ? 'on' : 'off'} · firewall {a.firewall ? 'on' : 'off'}
+                      </span>
+                    ))}
+                  </div>
+                ) : null;
+              })()}
+            </div>
+          )}
 
           {warIncidents.length === 0 && !warLoading ? (
             <div className="card grid place-items-center gap-2 py-10 text-center">
@@ -962,6 +1121,23 @@ export default function AIAssistant() {
                       {(warDetail?.actions ?? []).filter((a: any) => a.status === 'pending_approval').length} pending
                     </span>
                   </div>
+                  <div className="grid gap-1.5 rounded-md border border-line/60 bg-white/[0.02] p-2.5">
+                    <div className="flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-wide text-slate-500"><ShieldAlert size={11} aria-hidden="true" /> Quick containment proposals</div>
+                    {warQuickActions.length === 0 ? (
+                      <div className="text-[11.5px] text-slate-500">No quick proposals from current evidence — ask the War Room AI for a containment plan or run AI review.</div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {warQuickActions.map((sug) => (
+                          <button key={`${sug.action_type}:${sug.target}`} type="button"
+                            className={`btn-sec !min-h-[30px] !max-w-full !px-2.5 !py-1 text-left text-[11px] ${sug.action_type === 'isolate_host' ? '!border-rose-400/40 text-rose-200' : ''}`}
+                            disabled={!!warBusy} onClick={() => proposeWarAction(sug.action_type, sug.target, sug.reason)} title={sug.reason}>
+                            <Plus size={12} className="shrink-0" aria-hidden="true" /> <span className="truncate">{sug.action_type.replace(/_/g, ' ')} {sug.target}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="text-[10.5px] leading-snug text-slate-500">Quick proposals are added as pending actions — approve them in the list below before execution.</div>
+                  </div>
                   {(warDetail?.actions ?? []).filter((a: any) => a.status === 'pending_approval').length === 0 && (
                     <div className="rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[11.5px] text-slate-500">No actions awaiting approval. Ask the War Room AI to draft a containment plan or run AI review.</div>
                   )}
@@ -998,6 +1174,43 @@ export default function AIAssistant() {
                   )}
                   <div className="text-[10.5px] leading-snug text-slate-500">Actions execute through the linked AVDS agent as signed jobs. Approvals and reverts are audited; High-alert mode can auto-execute eligible actions.</div>
                 </div>
+
+                <div className="card grid min-w-0 gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FileSearch size={14} className="text-accent-soft" aria-hidden="true" />
+                    <h3 className="text-[13px] font-semibold text-slate-100">Handoff &amp; notes</h3>
+                    <span className="ml-auto text-[10.5px] text-slate-500">{(warDetail?.events ?? []).filter((e: any) => e.kind === 'note').length} note(s)</span>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <label className="grid gap-1 text-[10.5px] text-slate-500">Add a War Room note (decision, observation, action taken)
+                      <textarea className="input min-h-[64px] w-full min-w-0 py-1.5 text-[12px]" value={warNotes} onChange={(e) => setWarNotes(e.target.value)} placeholder="e.g. Confirmed source IP blocked at edge; monitoring for re-entry…" aria-label="War Room note" />
+                    </label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={addWarNote} disabled={!warNotes.trim() || !!warBusy}><Plus size={12} aria-hidden="true" /> {warBusy === 'note' ? 'Adding…' : 'Add note'}</button>
+                      <span className="text-[10.5px] text-slate-500">Appended to the incident timeline and included in handoff.</span>
+                    </div>
+                    {warNotesList.length > 0 && (
+                      <div className="grid gap-1 border-t border-line/60 pt-2">
+                        {warNotesList.map((e: any) => (
+                          <div key={e.id} className="rounded border border-line/50 px-2 py-1.5 text-[11px] text-slate-300">
+                            <span className="mr-1.5 font-mono text-[10px] text-slate-500">{e.ts ? new Date(e.ts * 1000).toLocaleTimeString() : ''}</span>{e.detail}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-line/60 pt-2">
+                    <button type="button" className="btn !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={generateWarHandoff} disabled={!warIncidentId || warHandoffBusy}>
+                      <FileSearch size={13} aria-hidden="true" /> {warHandoffBusy ? 'Building handoff…' : 'Generate handoff'}
+                    </button>
+                    <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => warIncidentId && download(`/api/incidents/${warIncidentId}/report?format=pdf`, `incident-${warIncidentId}.pdf`)}>
+                      <Download size={13} aria-hidden="true" /> PDF
+                    </button>
+                    <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => warIncidentId && download(`/api/incidents/${warIncidentId}/report`, `incident-${warIncidentId}.json`)}>
+                      <Download size={13} aria-hidden="true" /> JSON
+                    </button>
+                  </div>
+                </div>
               </div>
               {chatPanel}
             </div>
@@ -1005,6 +1218,26 @@ export default function AIAssistant() {
         </div>
       )}
 
+      {warHandoffOpen && warHandoff && createPortal(
+        <div className="fixed inset-0 z-[90] flex items-stretch justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          role="dialog" aria-modal="true" aria-labelledby="war-handoff-title"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setWarHandoffOpen(false); }}>
+          <div className="flex h-[100dvh] w-full min-w-0 flex-col overflow-hidden border border-line/70 bg-surface shadow-2xl sm:h-[min(94vh,940px)] sm:max-w-[1040px] sm:rounded-xl">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line/70 bg-raised/70 px-4 py-3">
+              <FileSearch size={16} className="text-accent-soft" aria-hidden="true" />
+              <h3 id="war-handoff-title" className="min-w-0 flex-1 text-[14px] font-semibold text-slate-100">Handoff — incident #{warHandoff.incident_id}</h3>
+              <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={copyWarHandoff}><Copy size={12} aria-hidden="true" /> {warHandoffCopied ? 'Copied' : 'Copy'}</button>
+              <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={downloadWarHandoff}><Download size={12} aria-hidden="true" /> .md</button>
+              <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => warIncidentId && download(`/api/incidents/${warIncidentId}/report?format=pdf`, `incident-${warIncidentId}.pdf`)}><Download size={12} aria-hidden="true" /> PDF</button>
+              <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => setWarHandoffOpen(false)}><X size={13} aria-hidden="true" /> Close</button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto bg-black/15 p-4">
+              <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-slate-200">{warHandoff.markdown}</pre>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </Page>
   );
 }
