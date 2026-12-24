@@ -94,9 +94,9 @@ export default function Remediation() {
     <Page title="Remediation" crumb="CivicShield / Security Workflow / Remediation"
       actions={<span className="text-[11px] text-slate-500">Advisory / simulated only — never touches production</span>}>
       {err && <Err msg={err} />}
-      <div className="card grid gap-2">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-          <label className="grid w-full min-w-0 flex-1 gap-1 text-[11px] text-slate-500">
+      <div className="card grid grid-cols-1 gap-2">
+        <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
+          <label className="grid w-full min-w-0 grid-cols-1 flex-1 gap-1 text-[11px] text-slate-500">
             Finding to remediate
             <select className="input w-full min-w-0 max-w-full truncate" value={fid} onChange={(e) => { setFid(e.target.value); setPlan(null); setAudit([]); }}
               disabled={loading || findings.length === 0}>
@@ -113,7 +113,7 @@ export default function Remediation() {
           </button>
         </div>
         {selected ? (
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-slate-400">
             <Badge text={String(selected.priority ?? selected.severity ?? 'unknown')} />
             <span className="font-mono">{selected.rule_id}</span>
             <span>· {assetName(selected.asset_id)}</span>
