@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Plus, RotateCcw, ShieldAlert, X } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page, download } from '../components/ui';
@@ -66,6 +67,26 @@ export default function Incidents() {
     setActionForm({ action_type: 'block_ip', target: '', reason: '' });
     await loadDetail(id);
   };
+
+  const closeIncident = () => {
+    setSel(null); setDetail(null); setReport(null); setSummary(null); setDone({}); setErr('');
+  };
+  const incidentOpen = sel != null;
+  useEffect(() => {
+    if (!incidentOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSel(null); setDetail(null); setReport(null); setSummary(null); setDone({}); setErr('');
+      }
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [incidentOpen]);
 
   const refresh = async () => {
     load();
@@ -252,8 +273,8 @@ export default function Incidents() {
         </div>
       </div>
 
-      <div className="grid lg:grid-cols-[280px_1fr] gap-2 items-start">
-        <div className="grid gap-2">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3 items-start">
+        <div className="contents">
           {loading ? <Loading msg="Loading incidents" /> : items.length === 0 ? <Empty msg="No incidents recorded." /> : filteredItems.length === 0 ? <Empty msg="No incidents match these filters." /> : filteredItems.map((x: any) => (
             <button key={x.id} onClick={() => open(x.id)}
               className={`card text-left min-w-0 w-full ${sel === x.id ? '!border-emerald-400' : ''}`}>
@@ -268,8 +289,29 @@ export default function Incidents() {
           ))}
         </div>
 
-        {!sel ? <Empty msg="Select an incident to review evidence, run AI triage, and approve, reject or suggest response actions." /> : !detail ? <Loading msg="Loading incident" /> : (
-          <div className="grid gap-2">
+
+      </div>
+      {sel != null && createPortal(
+        <div className="fixed inset-0 z-[90] flex items-stretch justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          role="dialog" aria-modal="true" aria-labelledby="incident-dialog-title"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) closeIncident(); }}>
+          <div className="flex h-[100dvh] w-full min-w-0 flex-col overflow-hidden border border-line/70 bg-surface shadow-2xl sm:h-[min(95vh,960px)] sm:max-w-[1440px] sm:rounded-xl">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line/70 bg-raised/70 px-4 py-3">
+              <ShieldAlert size={16} className="text-accent-soft" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <h3 id="incident-dialog-title" className="min-w-0 truncate text-[14px] font-semibold text-slate-100">
+                  {detail ? `#${detail.id} ${detail.title}` : `#${sel} Loading incident…`}
+                </h3>
+                <div className="text-[11px] text-slate-500">Incident Response · full-screen review · Esc to close</div>
+              </div>
+              <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={closeIncident}>
+                <X size={14} aria-hidden="true" /> Close
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+              {!detail ? <Loading msg="Loading incident" /> : (
+                <div className="mx-auto grid w-full max-w-6xl gap-3">
+
             <div className="card grid gap-2">
               <div className="flex flex-wrap items-start gap-2">
                 <div className="min-w-[min(100%,20rem)] flex-1">
@@ -540,9 +582,13 @@ export default function Incidents() {
                 )}
               </div>
             )}
+                </div>
+              )}
+            </div>
           </div>
-        )}
-      </div>
+        </div>,
+        document.body
+      )}
     </Page>
   );
 }

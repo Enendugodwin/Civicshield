@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity, Ban, Check, ChevronDown, ChevronRight, Clock, Eye, FileSearch, Flame, Gauge, Lock, Minus,
   Pause, Play, Plus, RefreshCw, RotateCcw, Save, ScanSearch, Search, ShieldAlert, ShieldBan,
@@ -447,6 +448,22 @@ export default function AiDR() {
     setYaraEditor(null); setYaraTest(null); setYaraSample('');
     await loadYara();
   });
+
+  const closeYaraEditor = () => { setYaraEditor(null); setYaraTest(null); setYaraSample(''); };
+  const yaraEditorOpen = !!yaraEditor;
+  useEffect(() => {
+    if (!yaraEditorOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setYaraEditor(null); setYaraTest(null); setYaraSample(''); }
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [yaraEditorOpen]);
 
   const toggleYara = (rule: any) => act(`ytoggle-${rule.id}`, async () => {
     await api.patch(`/api/aidr/yara/${rule.id}`, { enabled: !rule.enabled });
@@ -1261,63 +1278,6 @@ export default function AiDR() {
             </div>
 
             <div className="grid min-w-0 content-start gap-3">
-              {yaraEditor && (
-                <div className="card grid min-w-0 gap-2 border-accent/30">
-                  <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-[13px] font-semibold text-slate-100">{yaraEditor.id ? `Edit ${yaraEditor.name}` : 'New YARA rule'}</h3>
-                    <button className="text-slate-400 hover:text-white" onClick={() => { setYaraEditor(null); setYaraTest(null); }} aria-label="Close editor"><X size={15} /></button>
-                  </div>
-                  <div className="grid gap-1.5 sm:grid-cols-2">
-                    <label className="grid gap-1 text-[11px] text-slate-500">Rule name
-                      <input className="input min-w-0" value={yaraEditor.name} onChange={(e) => setYaraEditor({ ...yaraEditor, name: e.target.value })} disabled={!!yaraEditor.builtin} aria-label="YARA rule name" />
-                    </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500">Severity
-                      <select className="input min-w-0" value={yaraEditor.severity} onChange={(e) => setYaraEditor({ ...yaraEditor, severity: e.target.value })} aria-label="YARA rule severity">
-                        {['critical', 'high', 'medium', 'low'].map((s) => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                    </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Description
-                      <input className="input min-w-0" value={yaraEditor.description} onChange={(e) => setYaraEditor({ ...yaraEditor, description: e.target.value })} aria-label="YARA rule description" />
-                    </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Tags (comma-separated)
-                      <input className="input min-w-0" value={yaraEditor.tags} onChange={(e) => setYaraEditor({ ...yaraEditor, tags: e.target.value })} aria-label="YARA rule tags" />
-                    </label>
-                  </div>
-                  <label className="grid gap-1 text-[11px] text-slate-500">Rule source
-                    <textarea className="input min-h-[220px] w-full min-w-0 font-mono text-[11.5px] leading-relaxed" spellCheck={false}
-                      value={yaraEditor.source} onChange={(e) => setYaraEditor({ ...yaraEditor, source: e.target.value })} aria-label="YARA rule source" />
-                  </label>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-flex items-center gap-1.5 text-[12px] text-slate-300">
-                      <input type="checkbox" checked={!!yaraEditor.enabled} onChange={(e) => setYaraEditor({ ...yaraEditor, enabled: e.target.checked })} /> Enabled
-                    </label>
-                    <button className="btn-sec" onClick={validateYara} disabled={busy === 'yvalidate'}>Validate syntax</button>
-                    <button className="btn ml-auto" onClick={saveYara} disabled={busy === 'ysave' || !yaraEditor.name.trim() || !yaraEditor.source.trim()}><Save size={13} aria-hidden="true" /> Save rule</button>
-                  </div>
-                  <div className="grid gap-1.5 border-t border-line/60 pt-2">
-                    <label className="grid gap-1 text-[11px] text-slate-500">Test sample content (never stored)
-                      <textarea className="input min-h-[70px] w-full min-w-0 font-mono text-[11.5px]" value={yaraSample} onChange={(e) => setYaraSample(e.target.value)} placeholder="Paste sample text to test the rule before saving" aria-label="YARA test sample" />
-                    </label>
-                    <button className="btn-sec" onClick={testYara} disabled={busy === 'ytest' || !yaraEditor.source.trim()}><ScanSearch size={13} aria-hidden="true" /> Test against sample</button>
-                    {yaraTest && (
-                      <div className={`rounded-md border p-2 text-[12px] ${yaraTest.ok ? 'border-accent/30 bg-accent/[0.05]' : 'border-red-400/30 bg-red-400/[0.06]'}`}>
-                        {yaraTest.mode === 'validate' ? (
-                          yaraTest.ok ? <span>Valid rule(s): <span className="font-mono">{yaraTest.rules?.join(', ')}</span></span>
-                            : <span className="text-red-200">Invalid: {(yaraTest.errors ?? []).join('; ')}</span>
-                        ) : (
-                          <>
-                            <div>Matches: {yaraTest.matches?.length ?? 0}{yaraTest.errors?.length ? ` · errors: ${yaraTest.errors.join('; ')}` : ''}</div>
-                            {(yaraTest.matches ?? []).map((m: any, i: number) => (
-                              <div key={i} className="mt-1 font-mono text-[11px] text-slate-300">{m.rule}: {(m.matched_strings ?? []).map((s: any) => `${s.id}@${s.offset}`).join(', ')}</div>
-                            ))}
-                          </>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
               <div className="card grid min-w-0 gap-2">
                 <h3 className="text-[13px] font-semibold text-slate-100">Run YARA scan on a host</h3>
                 <div className="grid gap-1.5 sm:grid-cols-2">
@@ -1957,6 +1917,83 @@ export default function AiDR() {
             </div>
           )}
         </div>
+      )}
+      {yaraEditor && createPortal(
+        <div className="fixed inset-0 z-[90] flex items-stretch justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          role="dialog" aria-modal="true" aria-labelledby="yara-editor-title"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) closeYaraEditor(); }}>
+          <div className="flex h-[100dvh] w-full min-w-0 flex-col overflow-hidden border border-line/70 bg-surface shadow-2xl sm:h-[min(94vh,940px)] sm:max-w-[1440px] sm:rounded-xl">
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line/70 bg-raised/70 px-4 py-3">
+              <ScanSearch size={16} className="text-accent-soft" aria-hidden="true" />
+              <h3 id="yara-editor-title" className="min-w-0 break-all text-[14px] font-semibold text-slate-100">{yaraEditor.id ? `Edit ${yaraEditor.name}` : 'New YARA rule'}</h3>
+              {yaraEditor.builtin && <span className="badge border border-line/60 text-[10.5px] text-slate-400">builtin — name locked</span>}
+              <span className="hidden text-[11px] text-slate-500 sm:inline">Full-screen rule editor · Esc to close</span>
+              <button type="button" className="btn-sec ml-auto !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={closeYaraEditor}>
+                <X size={14} aria-hidden="true" /> Close
+              </button>
+            </div>
+            <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)]">
+              <div className="grid min-w-0 content-start gap-3">
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <label className="grid gap-1 text-[11px] text-slate-500">Rule name
+                    <input className="input min-w-0" value={yaraEditor.name} onChange={(e) => setYaraEditor({ ...yaraEditor, name: e.target.value })} disabled={!!yaraEditor.builtin} aria-label="YARA rule name" />
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-500">Severity
+                    <select className="input min-w-0" value={yaraEditor.severity} onChange={(e) => setYaraEditor({ ...yaraEditor, severity: e.target.value })} aria-label="YARA rule severity">
+                      {['critical', 'high', 'medium', 'low'].map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Description
+                    <input className="input min-w-0" value={yaraEditor.description} onChange={(e) => setYaraEditor({ ...yaraEditor, description: e.target.value })} aria-label="YARA rule description" />
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Tags (comma-separated)
+                    <input className="input min-w-0" value={yaraEditor.tags} onChange={(e) => setYaraEditor({ ...yaraEditor, tags: e.target.value })} aria-label="YARA rule tags" />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-[12px] text-slate-300">
+                    <input type="checkbox" checked={!!yaraEditor.enabled} onChange={(e) => setYaraEditor({ ...yaraEditor, enabled: e.target.checked })} /> Enabled
+                  </label>
+                  <button className="btn-sec" onClick={validateYara} disabled={busy === 'yvalidate'}>Validate syntax</button>
+                  <button className="btn ml-auto" onClick={saveYara} disabled={busy === 'ysave' || !yaraEditor.name.trim() || !yaraEditor.source.trim()}><Save size={13} aria-hidden="true" /> Save rule</button>
+                </div>
+                <div className="rounded-md border border-line/60 bg-white/[0.02] p-2.5 text-[11px] leading-snug text-slate-500">
+                  {yaraEditor.id
+                    ? 'Changes apply when you save. Built-in rule names are locked; description, severity, tags, source and enabled state can be edited.'
+                    : 'New rules become available to agent scans immediately when enabled. Validate syntax before saving.'}
+                </div>
+              </div>
+              <div className="grid min-w-0 content-start gap-3">
+                <label className="grid gap-1 text-[11px] text-slate-500">Rule source
+                  <textarea className="input min-h-[320px] w-full min-w-0 font-mono text-[12px] leading-relaxed" spellCheck={false}
+                    value={yaraEditor.source} onChange={(e) => setYaraEditor({ ...yaraEditor, source: e.target.value })} aria-label="YARA rule source" />
+                </label>
+                <div className="grid gap-2 border-t border-line/60 pt-3">
+                  <label className="grid gap-1 text-[11px] text-slate-500">Test sample content (never stored)
+                    <textarea className="input min-h-[90px] w-full min-w-0 font-mono text-[11.5px]" value={yaraSample} onChange={(e) => setYaraSample(e.target.value)} placeholder="Paste sample text to test the rule before saving" aria-label="YARA test sample" />
+                  </label>
+                  <button className="btn-sec justify-self-start" onClick={testYara} disabled={busy === 'ytest' || !yaraEditor.source.trim()}><ScanSearch size={13} aria-hidden="true" /> Test against sample</button>
+                  {yaraTest && (
+                    <div className={`rounded-md border p-2 text-[12px] ${yaraTest.ok ? 'border-accent/30 bg-accent/[0.05]' : 'border-red-400/30 bg-red-400/[0.06]'}`}>
+                      {yaraTest.mode === 'validate' ? (
+                        yaraTest.ok ? <span>Valid rule(s): <span className="font-mono">{yaraTest.rules?.join(', ')}</span></span>
+                          : <span className="text-red-200">Invalid: {(yaraTest.errors ?? []).join('; ')}</span>
+                      ) : (
+                        <>
+                          <div>Matches: {yaraTest.matches?.length ?? 0}{yaraTest.errors?.length ? ` · errors: ${yaraTest.errors.join('; ')}` : ''}</div>
+                          {(yaraTest.matches ?? []).map((m: any, i: number) => (
+                            <div key={i} className="mt-1 font-mono text-[11px] text-slate-300">{m.rule}: {(m.matched_strings ?? []).map((s: any) => `${s.id}@${s.offset}`).join(', ')}</div>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </Page>
   );
