@@ -22,6 +22,7 @@ const Remediation = lazy(() => import('./pages/Remediation'));
 const AIAssistant = lazy(() => import('./pages/AIAssistant'));
 const Recovery = lazy(() => import('./pages/Recovery'));
 const Incidents = lazy(() => import('./pages/Incidents'));
+const AiDR = lazy(() => import('./pages/AiDR'));
 const Threats = lazy(() => import('./pages/Threats'));
 const Reports = lazy(() => import('./pages/Reports'));
 const Settings = lazy(() => import('./pages/Settings'));
@@ -51,7 +52,7 @@ function App() {
       <Route path="map" element={<InfraMap />} />
       <Route path="assets" element={<Assets />} /><Route path="assessments" element={<Assessments />} />
       <Route path="findings" element={<Findings />} /><Route path="attack-paths" element={<AttackPaths />} /><Route path="agents" element={<Agents />} /><Route path="avds-agents" element={<AVDSAgents />} /><Route path="proposals" element={<Proposals />} /><Route path="remediation" element={<Remediation />} /><Route path="assistant" element={<AIAssistant />} />
-      <Route path="recovery" element={<Recovery />} /><Route path="incidents" element={<Incidents />} />
+      <Route path="recovery" element={<Recovery />} /><Route path="incidents" element={<Incidents />} /><Route path="aidr" element={<AiDR />} />
       <Route path="threats" element={<Threats />} /><Route path="reports" element={<Reports />} />
       <Route path="settings" element={<Settings />} />
       <Route path="*" element={<Navigate to="/" replace />} />

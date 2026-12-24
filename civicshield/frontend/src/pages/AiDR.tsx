@@ -1,0 +1,1327 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity, Ban, Check, ChevronDown, ChevronRight, Clock, FileSearch, Flame, Lock, Pause, Play,
+  Plus, RefreshCw, RotateCcw, Save, ScanSearch, Search, ShieldAlert, ShieldBan, Siren, Trash2,
+  Unlock, Wifi, X,
+} from 'lucide-react';
+import { api } from '../api';
+import { Badge, Empty, Err, Loading, Page } from '../components/ui';
+
+type Tab = 'overview' | 'events' | 'incidents' | 'detections' | 'response' | 'firewall';
+const TABS: { id: Tab; label: string; icon: typeof Activity }[] = [
+  { id: 'overview', label: 'Overview', icon: Activity },
+  { id: 'events', label: 'Events', icon: FileSearch },
+  { id: 'incidents', label: 'Incidents & AI', icon: Siren },
+  { id: 'detections', label: 'Detections / YARA', icon: ScanSearch },
+  { id: 'response', label: 'Response', icon: ShieldBan },
+  { id: 'firewall', label: 'Host Firewall', icon: Flame },
+];
+
+const SEV_TONE: Record<string, string> = {
+  critical: '#f43f5e', high: '#fb923c', medium: '#facc15', moderate: '#facc15',
+  low: '#38bdf8', info: '#94a3b8', informational: '#94a3b8',
+};
+const STATUS_TONE: Record<string, string> = {
+  open: '#fb923c', contained: '#facc15', resolved: '#2dd4bf', closed: '#64748b',
+  pending_approval: '#f59e0b', queued: '#60a5fa', succeeded: '#22c55e', failed: '#ef4444',
+  rejected: '#ef4444', reverted: '#94a3b8', pending: '#f59e0b', reviewed: '#2dd4bf',
+  online: '#22c55e', offline: '#94a3b8', allow: '#2dd4bf', block: '#f43f5e',
+  inbound: '#60a5fa', outbound: '#a78bfa', propose: '#60a5fa', auto_block: '#f43f5e',
+};
+function Pill({ text }: { text: string }) {
+  const t = String(text || '');
+  const c = SEV_TONE[t.toLowerCase()] ?? STATUS_TONE[t.toLowerCase()] ?? '#94a3b8';
+  return <span className="badge shrink-0" style={{ background: c + '1f', color: c, border: `1px solid ${c}4d` }}>{t}</span>;
+}
+function fmt(ts?: number | null) {
+  if (!ts) return '—';
+  return new Date(ts * 1000).toLocaleString();
+}
+function ago(ts?: number | null) {
+  if (!ts) return 'never';
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+function pretty(v: unknown) {
+  try { return JSON.stringify(v, null, 2); } catch { return String(v); }
+}
+function hostLabel(host: any) {
+  return host?.hostname || host?.agent_name || host?.agent_id || 'host';
+}
+
+export default function AiDR() {
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = new URLSearchParams(window.location.search).get('tab') as Tab | null;
+    return t && TABS.some((x) => x.id === t) ? t : 'overview';
+  });
+  const [err, setErr] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  const [overview, setOverview] = useState<any>(null);
+  const [assets, setAssets] = useState<any[]>([]);
+  const [agents, setAgents] = useState<any[]>([]);
+  const [settings, setSettings] = useState<any>(null);
+
+  // Events state
+  const [events, setEvents] = useState<any[]>([]);
+  const [evTotal, setEvTotal] = useState(0);
+  const [evFacets, setEvFacets] = useState<any>({ severity: {}, category: {}, source: {} });
+  const [evFilters, setEvFilters] = useState({ q: '', severity: '', category: '', source: '', asset_id: '', hours: '' });
+  const [evLimit, setEvLimit] = useState(100);
+  const [evLive, setEvLive] = useState(true);
+  const [evDetail, setEvDetail] = useState<any>(null);
+  const [evLoading, setEvLoading] = useState(false);
+
+  // Incidents state
+  const [incidents, setIncidents] = useState<any[]>([]);
+  const [incFilter, setIncFilter] = useState('');
+  const [selInc, setSelInc] = useState<number | null>(null);
+  const [incDetail, setIncDetail] = useState<any>(null);
+  const [incLoading, setIncLoading] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const [newInc, setNewInc] = useState({ open: false, title: '', severity: 'medium', commander: '' });
+  const [incAssign, setIncAssign] = useState('');
+  const [actionForm, setActionForm] = useState({ action_type: 'block_ip', target: '', reason: '' });
+
+  // Response state
+  const [actions, setActions] = useState<any[]>([]);
+  const [actionStatusFilter, setActionStatusFilter] = useState('');
+
+  // Detections state
+  const [yaraRules, setYaraRules] = useState<any[]>([]);
+  const [corrRules, setCorrRules] = useState<any[]>([]);
+  const [yaraEditor, setYaraEditor] = useState<any | null>(null);
+  const [yaraSample, setYaraSample] = useState('');
+  const [yaraTest, setYaraTest] = useState<any>(null);
+  const [yaraMatchEvents, setYaraMatchEvents] = useState<any[]>([]);
+  const [scanForm, setScanForm] = useState({ agent_id: '', paths: '', max_files: '1000' });
+  const [detectionsLoading, setDetectionsLoading] = useState(false);
+
+  // Firewall state
+  const [firewall, setFirewall] = useState<any>(null);
+  const [fwAgent, setFwAgent] = useState('');
+  const [fwFilter, setFwFilter] = useState('');
+  const [fwVisible, setFwVisible] = useState(80);
+  const [fwForm, setFwForm] = useState({
+    name: '', action: 'block', direction: 'inbound', protocol: 'any', port: '', remote: 'any', reason: '',
+  });
+
+  const timerRef = useRef<number | null>(null);
+
+  const act = useCallback(async (key: string, fn: () => Promise<any>, okMsg?: string) => {
+    setErr(''); setNotice(''); setBusy(key);
+    try {
+      const res = await fn();
+      if (okMsg) setNotice(typeof okMsg === 'string' ? okMsg : okMsg);
+      return res;
+    } catch (e: any) {
+      setErr(String(e?.message ?? e));
+      return null;
+    } finally { setBusy(''); }
+  }, []);
+
+  const loadOverview = useCallback(async () => {
+    try { setOverview(await api.get('/api/aidr/overview')); } catch (e: any) { setErr(String(e?.message ?? e)); }
+  }, []);
+
+  const loadEvents = useCallback(async (filters = evFilters, limit = evLimit) => {
+    setEvLoading(true);
+    try {
+      const p = new URLSearchParams();
+      Object.entries(filters).forEach(([k, v]) => { if (v) p.set(k, String(v)); });
+      p.set('limit', String(limit));
+      const d: any = await api.get(`/api/aidr/events?${p.toString()}`);
+      setEvents(d.items ?? []); setEvTotal(d.total ?? 0); setEvFacets(d.facets ?? { severity: {}, category: {}, source: {} });
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setEvLoading(false); }
+  }, [evFilters, evLimit]);
+
+  const loadIncidents = useCallback(async (keepSel = true) => {
+    try {
+      const list: any = await api.get('/api/incidents');
+      const items = Array.isArray(list) ? list : (list.items ?? []);
+      setIncidents(items);
+      if (keepSel && selInc) {
+        try { setIncDetail(await api.get(`/api/incidents/${selInc}`)); } catch { /* selected may be gone */ }
+      }
+      return items;
+    } catch (e: any) { setErr(String(e?.message ?? e)); return []; }
+  }, [selInc]);
+
+  const loadActions = useCallback(async () => {
+    try {
+      const p = new URLSearchParams();
+      if (actionStatusFilter) p.set('status', actionStatusFilter);
+      p.set('limit', '200');
+      const rows: any = await api.get(`/api/aidr/actions?${p.toString()}`);
+      setActions(Array.isArray(rows) ? rows : []);
+    } catch (e: any) { setErr(String(e?.message ?? e)); }
+  }, [actionStatusFilter]);
+
+  const loadYara = useCallback(async () => {
+    setDetectionsLoading(true);
+    try {
+      const [y, d, ev] = await Promise.all([
+        api.get('/api/aidr/yara'),
+        api.get('/api/aidr/detections'),
+        api.get('/api/aidr/events?category=yara&limit=10').catch(() => ({ items: [] })),
+      ]);
+      setYaraRules((y as any).rules ?? []);
+      setCorrRules((d as any).correlation ?? []);
+      setYaraMatchEvents((ev as any).items ?? []);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setDetectionsLoading(false); }
+  }, []);
+
+  const loadFirewall = useCallback(async () => {
+    try {
+      const f: any = await api.get('/api/aidr/firewall');
+      setFirewall(f);
+      if (f?.hosts?.length) {
+        setFwAgent((cur) => (cur && f.hosts.some((h: any) => h.agent_id === cur) ? cur : f.hosts[0].agent_id));
+      }
+    } catch (e: any) { setErr(String(e?.message ?? e)); }
+  }, []);
+
+  const loadBase = useCallback(async () => {
+    try {
+      const [ov, ast, ag, st, actRows, fw] = await Promise.all([
+        api.get('/api/aidr/overview').catch(() => null),
+        api.get('/api/assets').catch(() => []),
+        api.get('/api/avds/agents').catch(() => []),
+        api.get('/api/aidr/settings').catch(() => null),
+        api.get('/api/aidr/actions?limit=200').catch(() => []),
+        api.get('/api/aidr/firewall').catch(() => null),
+      ]);
+      setOverview(ov);
+      setAssets(Array.isArray(ast) ? ast : (ast as any)?.items ?? []);
+      setAgents(Array.isArray(ag) ? ag : []);
+      setSettings(st);
+      setActions(Array.isArray(actRows) ? actRows : []);
+      if (fw) {
+        setFirewall(fw);
+        if (fw.hosts?.length) setFwAgent((cur) => (cur && fw.hosts.some((h: any) => h.agent_id === cur) ? cur : fw.hosts[0].agent_id));
+      }
+      await loadIncidents(false);
+      const y: any = await api.get('/api/aidr/yara').catch(() => ({ rules: [] }));
+      setYaraRules(y.rules ?? []);
+      const d: any = await api.get('/api/aidr/detections').catch(() => ({ correlation: [] }));
+      setCorrRules(d.correlation ?? []);
+    } catch (e: any) {
+      setErr(String(e?.message ?? e));
+    } finally { setLoading(false); }
+  }, [loadIncidents]);
+
+  useEffect(() => { loadBase(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Events filter reload
+  useEffect(() => {
+    if (tab === 'events') loadEvents(evFilters, evLimit);
+  }, [tab, evFilters, evLimit]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Light live refresh for overview + events
+  useEffect(() => {
+    if (timerRef.current) window.clearInterval(timerRef.current);
+    if (!evLive) return;
+    timerRef.current = window.setInterval(() => {
+      if (tab === 'events') loadEvents(evFilters, evLimit);
+      else if (tab === 'overview') loadOverview();
+    }, 10000);
+    return () => { if (timerRef.current) window.clearInterval(timerRef.current); };
+  }, [evLive, tab, evFilters, evLimit, loadEvents, loadOverview]);
+
+  // Ensure tab-specific data is fresh on switch
+  useEffect(() => {
+    if (tab === 'events') loadEvents(evFilters, evLimit);
+    if (tab === 'detections') loadYara();
+    if (tab === 'firewall') loadFirewall();
+    if (tab === 'response') loadActions();
+    if (tab === 'overview') loadOverview();
+  }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openIncident = async (id: number) => {
+    setSelInc(id); setIncLoading(true); setIncDetail(null);
+    try { setIncDetail(await api.get(`/api/incidents/${id}`)); }
+    catch (e: any) { setErr(String(e?.message ?? e)); }
+    finally { setIncLoading(false); }
+  };
+
+  const collectNow = () => act('collect', async () => {
+    const res: any = await api.post('/api/aidr/collect', { limit: 150 });
+    const n = (res.queued ?? []).length;
+    const s = (res.skipped ?? []).length;
+    setNotice(`Queued event collection on ${n} agent${n === 1 ? '' : 's'}${s ? ` (${s} skipped)` : ''}. Events appear after the next agent poll.`);
+    await Promise.all([loadOverview(), loadEvents(evFilters, evLimit), loadIncidents(false)]);
+  });
+
+  const triageNow = () => act('triage', async () => {
+    const res: any = await api.post('/api/aidr/triage', { limit: 3 });
+    setNotice(`AI triage reviewed ${res.count ?? 0} incident${(res.count ?? 0) === 1 ? '' : 's'}.${(res.errors ?? []).length ? ` ${res.errors.length} error(s).` : ''}`);
+    await Promise.all([loadOverview(), loadIncidents(), loadActions()]);
+  });
+
+  const createIncident = () => act('newinc', async () => {
+    const row: any = await api.post('/api/incidents', { title: newInc.title, severity: newInc.severity, commander: newInc.commander });
+    setNewInc({ open: false, title: '', severity: 'medium', commander: '' });
+    await loadIncidents(false);
+    setSelInc(row.id);
+    setIncDetail(await api.get(`/api/incidents/${row.id}`));
+  });
+
+  const patchIncident = (body: any) => act('incpatch', async () => {
+    if (!selInc) return;
+    await api.patch(`/api/incidents/${selInc}`, body);
+    await Promise.all([loadIncidents(), loadOverview()]);
+  });
+
+  const reviewIncident = () => act('review', async () => {
+    if (!selInc) return;
+    setReviewing(true);
+    try {
+      const res: any = await api.post(`/api/aidr/incidents/${selInc}/review`, {});
+      setNotice(`AI review complete (${res.review?.model ?? 'fallback'}): severity ${res.review?.severity}, confidence ${Math.round((res.review?.confidence ?? 0) * 100)}%.${(res.created_actions ?? []).length ? ` ${res.created_actions.length} action(s) proposed.` : ''}`);
+      await Promise.all([loadIncidents(), loadActions(), loadOverview()]);
+    } finally { setReviewing(false); }
+  });
+
+  const createAction = () => act('action', async () => {
+    if (!selInc || !actionForm.target.trim()) return;
+    const ev = incDetail?.ai_events?.[0];
+    const body: any = {
+      action_type: actionForm.action_type, target: actionForm.target.trim(),
+      reason: actionForm.reason.trim() || `Manual response for incident #${selInc}`,
+      incident_id: selInc, agent_id: ev?.agent_id || '', asset_id: ev?.asset_id || '',
+    };
+    const row: any = await api.post('/api/aidr/actions', body);
+    setActionForm({ action_type: 'block_ip', target: '', reason: '' });
+    setNotice(`Response action #${row.id} (${row.action_type}) created and pending approval.`);
+    await Promise.all([loadIncidents(), loadActions(), loadOverview()]);
+  });
+
+  const actionOp = (id: number, op: 'approve' | 'reject' | 'revert') => act(`act-${op}-${id}`, async () => {
+    const row: any = await api.post(`/api/aidr/actions/${id}/${op}`, op === 'revert' ? { auto_approve: false } : {});
+    if (op === 'approve') setNotice(`Action #${row.id} approved and queued for ${row.agent_id || 'the host agent'}.`);
+    else if (op === 'reject') setNotice(`Action #${row.id} rejected.`);
+    else setNotice(`Revert action #${row.id} created and pending approval.`);
+    await Promise.all([loadIncidents(), loadActions(), loadOverview(), loadFirewall()]);
+  });
+
+  const saveSettings = () => act('settings', async () => {
+    const st: any = await api.patch('/api/aidr/settings', {
+      auto_review: !!settings.auto_review,
+      auto_response: settings.auto_response,
+      collect_interval_seconds: Number(settings.collect_interval_seconds),
+      retention_days: Number(settings.retention_days),
+    });
+    setSettings(st);
+    setNotice('AiDR settings saved.');
+    await loadOverview();
+  });
+
+  const validateYara = () => act('yvalidate', async () => {
+    if (!yaraEditor) return;
+    const res: any = await api.post('/api/aidr/yara/validate', { source: yaraEditor.source });
+    setYaraTest({ mode: 'validate', ...res });
+    if (res.ok) setNotice(`Valid YARA rule${res.rules?.length === 1 ? '' : 's'}: ${(res.rules ?? []).join(', ')}`);
+  });
+
+  const testYara = () => act('ytest', async () => {
+    if (!yaraEditor) return;
+    const res: any = await api.post('/api/aidr/yara/test', { source: yaraEditor.source, sample: yaraSample });
+    setYaraTest({ mode: 'test', ...res });
+  });
+
+  const saveYara = () => act('ysave', async () => {
+    if (!yaraEditor) return;
+    const payload = {
+      name: yaraEditor.name.trim(), description: yaraEditor.description,
+      severity: yaraEditor.severity, source: yaraEditor.source,
+      tags: String(yaraEditor.tags || '').split(',').map((s: string) => s.trim()).filter(Boolean),
+      enabled: !!yaraEditor.enabled,
+    };
+    if (yaraEditor.id) await api.patch(`/api/aidr/yara/${yaraEditor.id}`, payload);
+    else await api.post('/api/aidr/yara', payload);
+    setNotice(`YARA rule '${payload.name}' saved.`);
+    setYaraEditor(null); setYaraTest(null); setYaraSample('');
+    await loadYara();
+  });
+
+  const toggleYara = (rule: any) => act(`ytoggle-${rule.id}`, async () => {
+    await api.patch(`/api/aidr/yara/${rule.id}`, { enabled: !rule.enabled });
+    await loadYara();
+  });
+
+  const deleteYara = (rule: any) => act(`ydel-${rule.id}`, async () => {
+    await api.del(`/api/aidr/yara/${rule.id}`);
+    setNotice(`Deleted YARA rule '${rule.name}'.`);
+    await loadYara();
+  });
+
+  const runYaraScan = () => act('yscan', async () => {
+    const paths = scanForm.paths.split(/[\n,]/).map((s) => s.trim()).filter(Boolean);
+    const res: any = await api.post('/api/aidr/yara/scan', {
+      agent_id: scanForm.agent_id, paths: paths.length ? paths : undefined,
+      max_files: Number(scanForm.max_files) || 1000,
+    });
+    setNotice(`Queued YARA scan (job ${res.job_id}) on agent with ${res.rules} rule(s). Matches become events/incidents automatically.`);
+    await loadEvents(evFilters, evLimit);
+  });
+
+  const addFirewallRule = () => act('fwadd', async () => {
+    const host = firewall?.hosts?.find((h: any) => h.agent_id === fwAgent);
+    if (!host) return;
+    const row: any = await api.post('/api/aidr/firewall/rules', {
+      agent_id: host.agent_id, asset_id: host.asset_id || '',
+      name: fwForm.name.trim(), action: fwForm.action, direction: fwForm.direction,
+      protocol: fwForm.protocol, port: fwForm.port.trim(), remote: fwForm.remote.trim() || 'any',
+      reason: fwForm.reason.trim() || `Host firewall ${fwForm.action} rule`,
+    });
+    setFwForm({ name: '', action: 'block', direction: 'inbound', protocol: 'any', port: '', remote: 'any', reason: '' });
+    setNotice(`Firewall rule action #${row.id} created and pending approval. Approve it below to apply on ${hostLabel(host)}.`);
+    await Promise.all([loadFirewall(), loadActions(), loadOverview()]);
+  });
+
+  const removeFirewallRule = (host: any, name: string) => act(`fwrm-${name}`, async () => {
+    const row: any = await api.post('/api/aidr/firewall/rules/remove', {
+      agent_id: host.agent_id, asset_id: host.asset_id || '', name, reason: `Remove managed rule ${name}`,
+    });
+    setNotice(`Removal of '${name}' created as action #${row.id}; approve it below to apply.`);
+    await Promise.all([loadFirewall(), loadActions(), loadOverview()]);
+  });
+
+  const refreshFirewall = (agentId: string) => act(`fwref-${agentId}`, async () => {
+    const res: any = await api.post('/api/aidr/firewall/refresh', { agent_id: agentId });
+    setNotice(res.existing ? `Firewall list already queued (job ${res.job_id}).` : `Requested host firewall list (job ${res.job_id}).`);
+    await loadFirewall();
+  });
+
+  const filteredIncidents = useMemo(() => {
+    const q = incFilter.trim().toLowerCase();
+    return incidents.filter((i) => !q || `${i.id} ${i.title} ${i.severity} ${i.status} ${i.category ?? ''} ${i.ai_status ?? ''}`.toLowerCase().includes(q));
+  }, [incidents, incFilter]);
+
+  const filteredEvents = events;
+  const selectedHost = firewall?.hosts?.find((h: any) => h.agent_id === fwAgent);
+  const fwRules: any[] = selectedHost?.snapshot?.rules ?? [];
+  const filteredFwRules = useMemo(() => {
+    const q = fwFilter.trim().toLowerCase();
+    return fwRules.filter((r) => !q || JSON.stringify(r).toLowerCase().includes(q));
+  }, [fwRules, fwFilter]);
+  const activeBlocks = actions.filter((a) => a.action_type === 'block_ip' && a.status === 'succeeded' && !actions.some((x) => x.revert_of === a.id && x.status === 'succeeded'));
+
+  const kc = overview?.counts ?? {};
+  const kpis = [
+    { label: 'Events (24h)', value: kc.events_24h ?? 0, tone: '#38bdf8' },
+    { label: 'High / critical (24h)', value: kc.high_critical_24h ?? 0, tone: (kc.high_critical_24h ?? 0) ? '#f43f5e' : '#2dd4bf' },
+    { label: 'Open incidents', value: kc.open_incidents ?? 0, tone: (kc.open_incidents ?? 0) ? '#fb923c' : '#2dd4bf' },
+    { label: 'Pending AI reviews', value: kc.pending_reviews ?? 0, tone: (kc.pending_reviews ?? 0) ? '#f59e0b' : '#2dd4bf' },
+    { label: 'Pending actions', value: kc.pending_actions ?? 0, tone: (kc.pending_actions ?? 0) ? '#f59e0b' : '#2dd4bf' },
+    { label: 'Active block rules', value: kc.active_blocks ?? 0, tone: (kc.active_blocks ?? 0) ? '#f43f5e' : '#2dd4bf' },
+    { label: 'YARA rules enabled', value: `${kc.yara_enabled ?? 0}/${kc.yara_total ?? 0}`, tone: '#a78bfa' },
+    { label: 'Agents reporting (24h)', value: kc.agents_reporting_24h ?? 0, tone: (kc.agents_reporting_24h ?? 0) ? '#2dd4bf' : '#94a3b8' },
+  ];
+  const maxHour = Math.max(1, ...(overview?.hourly ?? []).map((h: any) => h.count));
+  const sevRows = Object.entries(overview?.severity_24h ?? {}).sort((a: any, b: any) => {
+    const order = ['critical', 'high', 'medium', 'low', 'info'];
+    return order.indexOf(a[0]) - order.indexOf(b[0]);
+  });
+
+  if (loading) return <Page title="AiDR" crumb="CivicShield / Detect & Respond / AiDR"><Loading msg="Loading AiDR" /></Page>;
+
+  return (
+    <Page
+      title="AiDR"
+      crumb="CivicShield / Detect & Respond / AiDR"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="console-pill"><ShieldAlert size={12} className="text-accent-soft" aria-hidden="true" /> AI Detection &amp; Response</span>
+          <button className="btn-sec" onClick={collectNow} disabled={busy === 'collect'}>
+            <RefreshCw size={13} aria-hidden="true" /> {busy === 'collect' ? 'Queuing…' : 'Collect events'}
+          </button>
+          <button className="btn" onClick={triageNow} disabled={busy === 'triage'}>
+            <ShieldAlert size={13} aria-hidden="true" /> {busy === 'triage' ? 'Reviewing…' : 'Triage pending'}
+          </button>
+        </div>
+      }
+    >
+      {err && <Err msg={err} retry={() => { setErr(''); loadOverview(); }} />}
+      {notice && (
+        <div className="card flex items-start gap-2 border border-accent/30 bg-accent/[0.06] text-[13px] text-slate-200" role="status">
+          <Check size={15} className="mt-0.5 shrink-0 text-accent-soft" aria-hidden="true" />
+          <span className="min-w-0 break-words">{notice}</span>
+          <button className="ml-auto shrink-0 text-slate-400 hover:text-white" onClick={() => setNotice('')} aria-label="Dismiss notice"><X size={14} /></button>
+        </div>
+      )}
+
+      <div className="card flex flex-wrap items-center gap-1 p-1.5" role="tablist" aria-label="AiDR sections">
+        {TABS.map((t) => (
+          <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
+            onClick={() => { setTab(t.id); window.history.replaceState(null, '', `/aidr?tab=${t.id}`); }}
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] transition-colors ${tab === t.id ? 'bg-accent/20 font-medium text-white' : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'}`}>
+            <t.icon size={14} aria-hidden="true" className={tab === t.id ? 'text-accent-soft' : ''} />
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ------------------------------------------------------------- OVERVIEW */}
+      {tab === 'overview' && (
+        <div className="grid min-w-0 gap-3">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
+            {kpis.map((k) => (
+              <div key={k.label} className="kpi min-w-0">
+                <div className="kpi-label break-words">{k.label}</div>
+                <div className="kpi-value" style={{ color: k.tone }}>{k.value}</div>
+              </div>
+            ))}
+          </div>
+          <div className="grid min-w-0 gap-3 lg:grid-cols-[1.25fr_1fr]">
+            <div className="card grid min-w-0 gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Recent incidents</h3>
+                <button className="text-[11.5px] text-accent-soft hover:underline" onClick={() => setTab('incidents')}>Open incident desk</button>
+              </div>
+              {(overview?.recent_incidents ?? []).length === 0 && <div className="text-[12.5px] text-slate-500">No incidents yet. Collected events are correlated automatically.</div>}
+              <div className="grid gap-1.5">
+                {(overview?.recent_incidents ?? []).map((inc: any) => (
+                  <button key={inc.id} type="button" onClick={() => { setTab('incidents'); openIncident(inc.id); }}
+                    className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-left hover:border-accent/40">
+                    <span className="font-mono text-[11px] text-slate-500">#{inc.id}</span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-slate-100">{inc.title}</span>
+                    <Pill text={String(inc.severity ?? 'medium')} />
+                    <Pill text={String(inc.status ?? 'open')} />
+                    {inc.ai_status === 'pending' ? <Pill text="ai pending" /> : inc.ai_status === 'reviewed' ? <Pill text="ai reviewed" /> : null}
+                    <span className="text-[10.5px] text-slate-500">{ago(inc.last_event_at ?? inc.created_at)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid min-w-0 gap-3">
+              <div className="card grid min-w-0 gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Event volume · last 12 hours</h3>
+                <div className="flex h-24 items-end gap-1" aria-label="Hourly event volume">
+                  {(overview?.hourly ?? []).map((h: any) => (
+                    <div key={h.hour} className="group relative flex min-w-0 flex-1 flex-col items-center justify-end" title={`${new Date(h.hour * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · ${h.count} events`}>
+                      <div className="w-full rounded-t bg-accent/50 transition-colors group-hover:bg-accent" style={{ height: `${Math.max(2, Math.round((h.count / maxHour) * 82))}px` }} />
+                    </div>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between text-[10px] text-slate-500"><span>-11h</span><span>now</span></div>
+              </div>
+              <div className="card grid min-w-0 gap-1.5">
+                <h3 className="text-[13px] font-semibold text-slate-100">Severity · last 24 hours</h3>
+                {sevRows.length === 0 && <div className="text-[12px] text-slate-500">No events in the last 24 hours.</div>}
+                {sevRows.map(([sev, count]: any) => (
+                  <div key={sev} className="flex items-center gap-2 text-[12px]">
+                    <Pill text={sev} />
+                    <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-white/[0.06]">
+                      <div className="h-full rounded-full" style={{ width: `${Math.min(100, (count / Math.max(1, kc.events_24h)) * 100)}%`, background: SEV_TONE[sev] ?? '#94a3b8' }} />
+                    </div>
+                    <span className="w-10 shrink-0 text-right font-mono text-[11px] text-slate-400">{count}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+            <div className="card grid min-w-0 gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Recent events</h3>
+                <button className="text-[11.5px] text-accent-soft hover:underline" onClick={() => setTab('events')}>Open event stream</button>
+              </div>
+              {(overview?.recent_events ?? []).length === 0 && <div className="text-[12.5px] text-slate-500">No events collected yet. Use “Collect events” or wait for the automatic collection interval.</div>}
+              <div className="grid gap-1.5">
+                {(overview?.recent_events ?? []).slice(0, 8).map((ev: any) => (
+                  <button key={ev.id} type="button" onClick={() => { setTab('events'); setEvDetail(ev); }}
+                    className="flex min-w-0 items-center gap-2 rounded-md border border-line/50 px-2 py-1.5 text-left hover:border-accent/30">
+                    <Pill text={ev.severity} />
+                    <span className="min-w-0 flex-1 truncate text-[12px] text-slate-300">{ev.message || ev.action}</span>
+                    <span className="shrink-0 font-mono text-[10.5px] text-slate-500">{ev.hostname || ev.source}</span>
+                    <span className="shrink-0 text-[10.5px] text-slate-500">{ago(ev.ts)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="card grid min-w-0 gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Pending response actions</h3>
+                <button className="text-[11.5px] text-accent-soft hover:underline" onClick={() => setTab('response')}>Open response desk</button>
+              </div>
+              {(overview?.pending_actions ?? []).length === 0 && <div className="text-[12.5px] text-slate-500">No actions awaiting approval.</div>}
+              <div className="grid gap-1.5">
+                {(overview?.pending_actions ?? []).map((a: any) => (
+                  <div key={a.id} className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-line/50 px-2 py-1.5">
+                    <span className="font-mono text-[11px] text-slate-500">#{a.id}</span>
+                    <Pill text={a.action_type} />
+                    <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-slate-200">{a.target}</span>
+                    <Pill text={a.mode} />
+                    <button className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px]" disabled={busy === `act-approve-${a.id}`} onClick={() => actionOp(a.id, 'approve')}>Approve</button>
+                    <button className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px]" disabled={busy === `act-reject-${a.id}`} onClick={() => actionOp(a.id, 'reject')}>Reject</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --------------------------------------------------------------- EVENTS */}
+      {tab === 'events' && (
+        <div className="grid min-w-0 gap-3">
+          <div className="card grid min-w-0 gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative min-w-0 flex-1 basis-[220px]">
+                <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden="true" />
+                <input className="input w-full pl-8" placeholder="Search message, host, user, IP, process, file, rule…"
+                  value={evFilters.q} onChange={(e) => { setEvLimit(100); setEvFilters({ ...evFilters, q: e.target.value }); }} aria-label="Search events" />
+              </div>
+              <select className="input w-full sm:w-auto" value={evFilters.severity}
+                onChange={(e) => { setEvLimit(100); setEvFilters({ ...evFilters, severity: e.target.value }); }} aria-label="Filter by severity">
+                <option value="">All severities</option>
+                {['critical', 'high', 'medium', 'low', 'info'].map((s) => <option key={s} value={s}>{s}{evFacets.severity?.[s] != null ? ` (${evFacets.severity[s]})` : ''}</option>)}
+              </select>
+              <select className="input w-full sm:w-auto" value={evFilters.category}
+                onChange={(e) => { setEvLimit(100); setEvFilters({ ...evFilters, category: e.target.value }); }} aria-label="Filter by category">
+                <option value="">All categories</option>
+                {Object.keys(evFacets.category ?? {}).sort().map((c) => <option key={c} value={c}>{c} ({evFacets.category[c]})</option>)}
+              </select>
+              <select className="input w-full sm:w-auto" value={evFilters.source}
+                onChange={(e) => { setEvLimit(100); setEvFilters({ ...evFilters, source: e.target.value }); }} aria-label="Filter by source">
+                <option value="">All sources</option>
+                {Object.keys(evFacets.source ?? {}).sort().map((s) => <option key={s} value={s}>{s} ({evFacets.source[s]})</option>)}
+              </select>
+              <select className="input w-full sm:w-auto" value={evFilters.asset_id}
+                onChange={(e) => { setEvLimit(100); setEvFilters({ ...evFilters, asset_id: e.target.value }); }} aria-label="Filter by asset">
+                <option value="">All assets</option>
+                {assets.map((a: any) => <option key={a.id} value={String(a.id)}>{a.name || a.hostname}</option>)}
+              </select>
+              <select className="input w-full sm:w-auto" value={evFilters.hours}
+                onChange={(e) => { setEvLimit(100); setEvFilters({ ...evFilters, hours: e.target.value }); }} aria-label="Filter by time range">
+                <option value="">All time</option>
+                <option value="1">Last 1 hour</option>
+                <option value="6">Last 6 hours</option>
+                <option value="24">Last 24 hours</option>
+                <option value="72">Last 3 days</option>
+                <option value="168">Last 7 days</option>
+              </select>
+              <button className={`btn-sec ${evLive ? '!border-accent/40 !text-accent-soft' : ''}`}
+                onClick={() => setEvLive((v) => !v)} title={evLive ? 'Pause auto-refresh' : 'Resume auto-refresh'}>
+                {evLive ? <Pause size={13} aria-hidden="true" /> : <Play size={13} aria-hidden="true" />} {evLive ? 'Live' : 'Paused'}
+              </button>
+              <button className="btn-sec" onClick={() => loadEvents(evFilters, evLimit)} disabled={evLoading}>
+                <RefreshCw size={13} aria-hidden="true" className={evLoading ? 'animate-spin' : ''} /> Refresh
+              </button>
+              <button className="btn-sec" onClick={() => { setEvFilters({ q: '', severity: '', category: '', source: '', asset_id: '', hours: '' }); setEvLimit(100); }}>Clear</button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-slate-500">
+              <span>Showing {filteredEvents.length} of {evTotal} matching events</span>
+              <span>·</span>
+              <span>Stream auto-collected from AVDS agents (Linux journald/syslog, Windows Event Log) and console auth events</span>
+            </div>
+          </div>
+
+          {evDetail && (
+            <div className="card grid min-w-0 gap-2 border-accent/30">
+              <div className="flex flex-wrap items-start gap-2">
+                <Pill text={evDetail.severity} />
+                <span className="font-mono text-[11.5px] text-slate-400">event #{evDetail.id} · {fmt(evDetail.ts)}</span>
+                <span className="text-[11.5px] text-slate-500">{evDetail.source} / {evDetail.category} / {evDetail.action || '—'}</span>
+                {evDetail.incident_id ? <Pill text={`incident #${evDetail.incident_id}`} /> : null}
+                <button className="ml-auto text-slate-400 hover:text-white" onClick={() => setEvDetail(null)} aria-label="Close event detail"><X size={15} /></button>
+              </div>
+              <div className="grid gap-1 text-[12px] sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  ['host', evDetail.hostname], ['asset', evDetail.asset_id], ['agent', evDetail.agent_id],
+                  ['user', evDetail.username], ['src_ip', evDetail.src_ip], ['dst', evDetail.dst_ip ? `${evDetail.dst_ip}${evDetail.dst_port ? ':' + evDetail.dst_port : ''}` : ''],
+                  ['process', evDetail.process], ['file', evDetail.file_path], ['sha256', evDetail.file_hash],
+                  ['rule', evDetail.rule_name || evDetail.rule_id], ['outcome', evDetail.outcome],
+                ].filter(([, v]) => v).map(([k, v]) => (
+                  <div key={String(k)} className="min-w-0 break-words"><span className="text-slate-500">{k}: </span><span className="font-mono text-slate-200">{String(v)}</span></div>
+                ))}
+              </div>
+              <p className="min-w-0 break-words whitespace-pre-wrap rounded-md border border-line/60 bg-black/20 p-2 text-[12px] text-slate-200">{evDetail.message}</p>
+              {evDetail.raw && Object.keys(evDetail.raw).length > 0 && (
+                <details>
+                  <summary className="cursor-pointer text-[11.5px] text-slate-400 hover:text-slate-200">Raw event payload</summary>
+                  <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line/60 bg-black/30 p-2 font-mono text-[11px] text-slate-300">{pretty(evDetail.raw)}</pre>
+                </details>
+              )}
+            </div>
+          )}
+
+          {evLoading && events.length === 0 ? <Loading msg="Loading events" /> : events.length === 0 ? <Empty msg="No events match these filters. Collect host events or widen the filters." /> : (
+            <div className="grid min-w-0 gap-1.5">
+              {filteredEvents.map((ev: any) => (
+                <button key={ev.id} type="button" onClick={() => setEvDetail(ev)}
+                  className={`grid min-w-0 grid-cols-[auto_1fr] items-start gap-x-2 gap-y-1 rounded-lg border px-2.5 py-2 text-left transition-colors sm:grid-cols-[auto_auto_1fr_auto] ${evDetail?.id === ev.id ? 'border-accent/50 bg-accent/[0.05]' : 'border-line/50 bg-white/[0.015] hover:border-line'}`}>
+                  <span className="flex items-center gap-1.5">
+                    <Pill text={ev.severity} />
+                    <span className="hidden font-mono text-[10.5px] text-slate-500 sm:inline">{new Date(ev.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                  </span>
+                  <span className="hidden min-w-0 items-center gap-1 sm:flex">
+                    <span className="badge max-w-[150px] truncate border border-line/60 text-[10.5px] text-slate-400">{ev.category}</span>
+                    <span className="hidden font-mono text-[10.5px] text-slate-500 lg:inline">{ev.source}</span>
+                  </span>
+                  <span className="col-span-2 min-w-0 break-words text-[12.5px] text-slate-200 sm:col-span-1">
+                    <span className="mr-1.5 font-mono text-[11px] text-accent-soft/90">{ev.action || ev.category}</span>
+                    {ev.message || '—'}
+                    {ev.incident_id ? <span className="ml-1.5 font-mono text-[10.5px] text-amber-300">→ incident #{ev.incident_id}</span> : null}
+                  </span>
+                  <span className="col-span-2 flex min-w-0 flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500 sm:col-span-1 sm:justify-end">
+                    {ev.src_ip && <span className="font-mono">{ev.src_ip}</span>}
+                    {ev.username && <span>@{ev.username}</span>}
+                    <span className="max-w-[160px] truncate font-mono">{ev.hostname || `asset ${ev.asset_id || '-'}`}</span>
+                    <span className="whitespace-nowrap">{ago(ev.ts)}</span>
+                  </span>
+                </button>
+              ))}
+              {evTotal > events.length && (
+                <button className="btn-sec mx-auto" onClick={() => setEvLimit((n) => Math.min(500, n + 100))}>Load more ({evTotal - events.length} remaining)</button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------ INCIDENTS */}
+      {tab === 'incidents' && (
+        <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[300px_1fr]">
+          <div className="grid min-w-0 gap-2">
+            <div className="card grid min-w-0 gap-2">
+              <div className="flex items-center gap-2">
+                <input className="input min-w-0 flex-1" placeholder="Search incidents…" value={incFilter} onChange={(e) => setIncFilter(e.target.value)} aria-label="Search incidents" />
+                <button className="btn-sec shrink-0" onClick={() => setNewInc({ ...newInc, open: !newInc.open })} aria-label="New incident"><Plus size={14} /></button>
+              </div>
+              {newInc.open && (
+                <div className="grid gap-1.5 border-t border-line/60 pt-2">
+                  <input className="input" placeholder="Incident title" value={newInc.title} onChange={(e) => setNewInc({ ...newInc, title: e.target.value })} aria-label="New incident title" />
+                  <div className="flex gap-1.5">
+                    <select className="input min-w-0 flex-1" value={newInc.severity} onChange={(e) => setNewInc({ ...newInc, severity: e.target.value })} aria-label="New incident severity">
+                      {['critical', 'high', 'medium', 'low'].map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                    <input className="input min-w-0 flex-1" placeholder="Commander" value={newInc.commander} onChange={(e) => setNewInc({ ...newInc, commander: e.target.value })} aria-label="New incident commander" />
+                  </div>
+                  <button className="btn" disabled={!newInc.title.trim() || busy === 'newinc'} onClick={createIncident}>Create incident</button>
+                </div>
+              )}
+              <div className="text-[11px] text-slate-500">{filteredIncidents.length} incidents · AI-reviewed automatically when enabled</div>
+            </div>
+            <div className="grid max-h-[70vh] gap-1.5 overflow-y-auto pr-0.5">
+              {filteredIncidents.length === 0 && <Empty msg="No incidents match." />}
+              {filteredIncidents.map((inc: any) => (
+                <button key={inc.id} onClick={() => openIncident(inc.id)}
+                  className={`grid min-w-0 gap-1.5 rounded-lg border p-2.5 text-left transition-colors ${selInc === inc.id ? 'border-accent/60 bg-accent/[0.05]' : 'border-line/60 bg-white/[0.015] hover:border-line'}`}>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0 font-mono text-[11px] text-slate-500">#{inc.id}</span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-slate-100">{inc.title}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Pill text={String(inc.severity ?? 'medium')} />
+                    <Pill text={String(inc.status ?? 'open')} />
+                    {inc.ai_status === 'pending' ? <Pill text="ai pending" /> : inc.ai_status === 'reviewed' ? <Pill text={`ai ${inc.ai_severity || 'reviewed'}`} /> : null}
+                    {inc.source && inc.source !== 'manual' ? <span className="text-[10px] text-slate-500">{inc.source}</span> : null}
+                    <span className="ml-auto text-[10px] text-slate-500">{inc.event_count ? `${inc.event_count} ev` : ''} {ago(inc.last_event_at ?? inc.created_at)}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {!selInc ? <Empty msg="Select an incident to review its events, AI triage, and response actions." /> : incLoading ? <Loading msg="Loading incident" /> : !incDetail ? <Empty msg="Incident could not be loaded." /> : (
+            <div className="grid min-w-0 gap-2">
+              <div className="card grid min-w-0 gap-2">
+                <div className="flex flex-wrap items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[12px] text-slate-500">#{incDetail.id}</span>
+                      <h2 className="min-w-0 break-words text-[15px] font-semibold text-slate-100">{incDetail.title}</h2>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      <Pill text={String(incDetail.severity ?? 'medium')} />
+                      <Pill text={String(incDetail.status ?? 'open')} />
+                      {incDetail.category && <span className="badge border border-line/60 text-slate-400">{incDetail.category}</span>}
+                      <span className="text-[11px] text-slate-500">source: {incDetail.source || 'manual'}</span>
+                      {incDetail.ai_status ? <Pill text={`ai ${incDetail.ai_status}`} /> : null}
+                      <span className="text-[11px] text-slate-500">{incDetail.event_count ?? 0} linked events · created {fmt(incDetail.created_at)}</span>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {['open', 'contained', 'resolved'].map((s) => (
+                      <button key={s} className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" disabled={incDetail.status === s || busy === 'incpatch'} onClick={() => patchIncident({ status: s })}>{s}</button>
+                    ))}
+                    <button className="btn" disabled={reviewing || busy === 'review'} onClick={reviewIncident}>
+                      <ShieldAlert size={13} aria-hidden="true" /> {reviewing ? 'AI reviewing…' : 'Run AI review'}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-1.5 sm:flex-row">
+                  <input className="input min-w-0 flex-1" placeholder="Assignee / commander" value={incAssign || incDetail.commander || incDetail.assignee || ''}
+                    onChange={(e) => setIncAssign(e.target.value)} aria-label="Incident commander or assignee" />
+                  <button className="btn-sec" disabled={!incAssign.trim() || busy === 'incpatch'}
+                    onClick={() => { patchIncident({ commander: incAssign.trim(), assignee: incAssign.trim() }); setIncAssign(''); }}>Assign</button>
+                </div>
+              </div>
+
+              {/* AI review */}
+              <div className="card grid min-w-0 gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[13px] font-semibold text-slate-100">AI triage</h3>
+                  {incDetail.reviews?.[0] && (
+                    <>
+                      <span className="font-mono text-[10.5px] text-slate-500">model: {incDetail.reviews[0].model}</span>
+                      <Pill text={incDetail.reviews[0].severity} />
+                      <span className="text-[11px] text-slate-400">confidence {Math.round((incDetail.reviews[0].confidence ?? 0) * 100)}%</span>
+                      <span className="text-[11px] text-slate-500">{ago(incDetail.reviews[0].created_at)}</span>
+                    </>
+                  )}
+                </div>
+                {!incDetail.reviews?.[0] ? (
+                  <div className="text-[12.5px] text-slate-500">
+                    {incDetail.ai_status === 'pending' ? 'AI review is queued. It runs automatically in the background, or click “Run AI review” now.' : 'No AI review yet. Run one to get a grounded summary, ATT&CK techniques and proposed response actions.'}
+                  </div>
+                ) : (
+                  <>
+                    <p className="min-w-0 whitespace-pre-wrap break-words text-[13px] text-slate-200">{incDetail.reviews[0].summary}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(incDetail.reviews[0].mitre_techniques ?? []).map((m: string) => <span key={m} className="badge border border-violet-400/30 bg-violet-400/10 text-violet-200">{m}</span>)}
+                      {incDetail.reviews[0].false_positive_likelihood && <span className="text-[11px] text-slate-500">false-positive likelihood: {incDetail.reviews[0].false_positive_likelihood}</span>}
+                    </div>
+                    {(incDetail.reviews[0].next_steps ?? []).length > 0 && (
+                      <ul className="grid list-disc gap-1 pl-5 text-[12.5px] text-slate-300">
+                        {incDetail.reviews[0].next_steps.map((s: string, i: number) => <li key={i} className="min-w-0 break-words">{s}</li>)}
+                      </ul>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Incident actions */}
+              <div className="card grid min-w-0 gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Response actions ({incDetail.actions?.length ?? 0})</h3>
+                {(incDetail.actions ?? []).length === 0 && <div className="text-[12px] text-slate-500">No response actions for this incident yet.</div>}
+                <div className="grid gap-1.5">
+                  {(incDetail.actions ?? []).map((a: any) => (
+                    <div key={a.id} className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2">
+                      <span className="font-mono text-[11px] text-slate-500">#{a.id}</span>
+                      <Pill text={a.action_type} />
+                      <span className="min-w-0 flex-1 break-all font-mono text-[11.5px] text-slate-200">{a.target}</span>
+                      <Pill text={a.status} />
+                      <Pill text={a.mode} />
+                      {a.status === 'pending_approval' && (
+                        <>
+                          <button className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px]" disabled={!!busy} onClick={() => actionOp(a.id, 'approve')}>Approve</button>
+                          <button className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px]" disabled={!!busy} onClick={() => actionOp(a.id, 'reject')}>Reject</button>
+                        </>
+                      )}
+                      {a.status === 'succeeded' && a.reversible && !actions.some((x) => x.revert_of === a.id && x.status !== 'failed' && x.status !== 'rejected') && (
+                        <button className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px]" disabled={!!busy} onClick={() => actionOp(a.id, 'revert')}><RotateCcw size={11} aria-hidden="true" /> Revert</button>
+                      )}
+                      {a.error && <span className="basis-full text-[11px] text-red-300 break-words">Error: {a.error}</span>}
+                      {a.reason && <span className="basis-full text-[11px] text-slate-500 break-words">{a.reason}</span>}
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-1 grid gap-1.5 border-t border-line/60 pt-2 sm:grid-cols-[150px_1fr_auto]">
+                  <select className="input" value={actionForm.action_type} onChange={(e) => setActionForm({ ...actionForm, action_type: e.target.value })} aria-label="Action type">
+                    <option value="block_ip">block_ip</option>
+                    <option value="kill_process">kill_process</option>
+                    <option value="quarantine_file">quarantine_file</option>
+                    <option value="isolate_host">isolate_host</option>
+                    <option value="restore_host">restore_host</option>
+                  </select>
+                  <input className="input min-w-0" placeholder={actionForm.action_type === 'isolate_host' || actionForm.action_type === 'restore_host' ? 'host' : 'Target IP, PID/process name, or file path'}
+                    value={actionForm.target} onChange={(e) => setActionForm({ ...actionForm, target: e.target.value })} aria-label="Action target" />
+                  <button className="btn" disabled={!actionForm.target.trim() || (actionForm.action_type !== 'isolate_host' && actionForm.action_type !== 'restore_host' && !actionForm.target.trim()) || busy === 'action'} onClick={createAction}>Propose action</button>
+                  <input className="input sm:col-span-3" placeholder="Reason (optional)" value={actionForm.reason} onChange={(e) => setActionForm({ ...actionForm, reason: e.target.value })} aria-label="Action reason" />
+                </div>
+              </div>
+
+              {/* Correlated AiDR events */}
+              <div className="card grid min-w-0 gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Correlated events ({(incDetail.ai_events ?? []).length})</h3>
+                {(incDetail.ai_events ?? []).length === 0 && <div className="text-[12px] text-slate-500">No linked SIEM events recorded for this incident.</div>}
+                <div className="grid max-h-[360px] gap-1.5 overflow-y-auto pr-0.5">
+                  {(incDetail.ai_events ?? []).slice(0, 80).map((ev: any) => (
+                    <button key={ev.id} type="button" onClick={() => { setEvDetail(ev); setTab('events'); }}
+                      className="grid min-w-0 gap-0.5 rounded-md border border-line/50 px-2 py-1.5 text-left hover:border-accent/30">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <Pill text={ev.severity} />
+                        <span className="font-mono text-[10.5px] text-slate-500">{fmt(ev.ts)}</span>
+                        <span className="font-mono text-[10.5px] text-accent-soft/90">{ev.action || ev.category}</span>
+                        <span className="text-[10.5px] text-slate-500">{ev.source}</span>
+                        {ev.src_ip && <span className="font-mono text-[10.5px] text-slate-400">{ev.src_ip}</span>}
+                        {ev.username && <span className="text-[10.5px] text-slate-400">@{ev.username}</span>}
+                      </div>
+                      <div className="min-w-0 break-words text-[12px] text-slate-300">{ev.message || '—'}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Analyst timeline */}
+              <div className="card grid min-w-0 gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Analyst timeline ({(incDetail.events ?? []).length})</h3>
+                <div className="grid max-h-[240px] gap-1.5 overflow-y-auto">
+                  {(incDetail.events ?? []).map((e: any) => (
+                    <div key={e.id} className="flex min-w-0 flex-wrap items-baseline gap-2 text-[12px]">
+                      <span className="badge border border-line/60 text-[10.5px] text-slate-400">{e.kind}</span>
+                      <span className="min-w-0 flex-1 break-words text-slate-300">{e.detail}</span>
+                      <span className="shrink-0 text-[10.5px] text-slate-500">{fmt(e.ts)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ----------------------------------------------------------- DETECTIONS */}
+      {tab === 'detections' && (
+        <div className="grid min-w-0 gap-3">
+          <div className="grid min-w-0 gap-3 xl:grid-cols-[1.15fr_1fr]">
+            <div className="card grid min-w-0 gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">YARA rules ({yaraRules.length})</h3>
+                <span className="text-[11px] text-slate-500">Scanned on hosts by the AVDS agent (pure-Python YARA-subset engine)</span>
+                <button className="btn ml-auto" onClick={() => { setYaraEditor({ name: '', description: '', severity: 'high', tags: '', source: 'rule NewRule {\n  meta:\n    severity = "high"\n  strings:\n    $a = "suspicious_string"\n  condition:\n    $a\n}', enabled: true }); setYaraTest(null); setYaraSample(''); }}>
+                  <Plus size={13} aria-hidden="true" /> New rule
+                </button>
+              </div>
+              {detectionsLoading && yaraRules.length === 0 ? <Loading msg="Loading YARA rules" /> : (
+                <div className="grid gap-1.5">
+                  {yaraRules.map((r: any) => (
+                    <div key={r.id} className={`grid min-w-0 gap-1.5 rounded-lg border p-2.5 ${yaraEditor?.id === r.id ? 'border-accent/50' : 'border-line/60'}`}>
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <span className="min-w-0 break-all font-mono text-[12.5px] font-medium text-slate-100">{r.name}</span>
+                        <Pill text={r.severity} />
+                        {r.builtin ? <span className="badge border border-line/60 text-[10.5px] text-slate-400">builtin</span> : <span className="badge border border-blue-400/30 text-[10.5px] text-blue-200">custom</span>}
+                        <Pill text={r.enabled ? 'enabled' : 'disabled'} />
+                        {r.match_count > 0 && <span className="text-[10.5px] text-amber-300">{r.match_count} match(es)</span>}
+                        <span className="ml-auto flex items-center gap-1">
+                          <button className="btn-sec !min-h-[28px] !px-2 !py-1 text-[11px]" onClick={() => toggleYara(r)} disabled={busy === `ytoggle-${r.id}`}>{r.enabled ? 'Disable' : 'Enable'}</button>
+                          <button className="btn-sec !min-h-[28px] !px-2 !py-1 text-[11px]" onClick={() => { setYaraEditor({ ...r, tags: (r.tags ?? []).join(', ') }); setYaraTest(null); setYaraSample(''); }}>Edit</button>
+                          {!r.builtin && <button className="btn-sec !min-h-[28px] !px-2 !py-1 text-[11px] !text-red-300" onClick={() => deleteYara(r)} disabled={busy === `ydel-${r.id}`} aria-label={`Delete ${r.name}`}><Trash2 size={12} /></button>}
+                        </span>
+                      </div>
+                      {r.description && <div className="min-w-0 break-words text-[12px] text-slate-400">{r.description}</div>}
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
+                        {(r.tags ?? []).map((t: string) => <span key={t} className="badge border border-line/50">{t}</span>)}
+                        <span>by {r.author || 'system'} · {r.last_matched_at ? `last match ${ago(r.last_matched_at)}` : 'never matched'}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="grid min-w-0 content-start gap-3">
+              {yaraEditor && (
+                <div className="card grid min-w-0 gap-2 border-accent/30">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[13px] font-semibold text-slate-100">{yaraEditor.id ? `Edit ${yaraEditor.name}` : 'New YARA rule'}</h3>
+                    <button className="text-slate-400 hover:text-white" onClick={() => { setYaraEditor(null); setYaraTest(null); }} aria-label="Close editor"><X size={15} /></button>
+                  </div>
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    <label className="grid gap-1 text-[11px] text-slate-500">Rule name
+                      <input className="input min-w-0" value={yaraEditor.name} onChange={(e) => setYaraEditor({ ...yaraEditor, name: e.target.value })} disabled={!!yaraEditor.builtin} aria-label="YARA rule name" />
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500">Severity
+                      <select className="input min-w-0" value={yaraEditor.severity} onChange={(e) => setYaraEditor({ ...yaraEditor, severity: e.target.value })} aria-label="YARA rule severity">
+                        {['critical', 'high', 'medium', 'low'].map((s) => <option key={s} value={s}>{s}</option>)}
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Description
+                      <input className="input min-w-0" value={yaraEditor.description} onChange={(e) => setYaraEditor({ ...yaraEditor, description: e.target.value })} aria-label="YARA rule description" />
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Tags (comma-separated)
+                      <input className="input min-w-0" value={yaraEditor.tags} onChange={(e) => setYaraEditor({ ...yaraEditor, tags: e.target.value })} aria-label="YARA rule tags" />
+                    </label>
+                  </div>
+                  <label className="grid gap-1 text-[11px] text-slate-500">Rule source
+                    <textarea className="input min-h-[220px] w-full min-w-0 font-mono text-[11.5px] leading-relaxed" spellCheck={false}
+                      value={yaraEditor.source} onChange={(e) => setYaraEditor({ ...yaraEditor, source: e.target.value })} aria-label="YARA rule source" />
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[12px] text-slate-300">
+                      <input type="checkbox" checked={!!yaraEditor.enabled} onChange={(e) => setYaraEditor({ ...yaraEditor, enabled: e.target.checked })} /> Enabled
+                    </label>
+                    <button className="btn-sec" onClick={validateYara} disabled={busy === 'yvalidate'}>Validate syntax</button>
+                    <button className="btn ml-auto" onClick={saveYara} disabled={busy === 'ysave' || !yaraEditor.name.trim() || !yaraEditor.source.trim()}><Save size={13} aria-hidden="true" /> Save rule</button>
+                  </div>
+                  <div className="grid gap-1.5 border-t border-line/60 pt-2">
+                    <label className="grid gap-1 text-[11px] text-slate-500">Test sample content (never stored)
+                      <textarea className="input min-h-[70px] w-full min-w-0 font-mono text-[11.5px]" value={yaraSample} onChange={(e) => setYaraSample(e.target.value)} placeholder="Paste sample text to test the rule before saving" aria-label="YARA test sample" />
+                    </label>
+                    <button className="btn-sec" onClick={testYara} disabled={busy === 'ytest' || !yaraEditor.source.trim()}><ScanSearch size={13} aria-hidden="true" /> Test against sample</button>
+                    {yaraTest && (
+                      <div className={`rounded-md border p-2 text-[12px] ${yaraTest.ok ? 'border-accent/30 bg-accent/[0.05]' : 'border-red-400/30 bg-red-400/[0.06]'}`}>
+                        {yaraTest.mode === 'validate' ? (
+                          yaraTest.ok ? <span>Valid rule(s): <span className="font-mono">{yaraTest.rules?.join(', ')}</span></span>
+                            : <span className="text-red-200">Invalid: {(yaraTest.errors ?? []).join('; ')}</span>
+                        ) : (
+                          <>
+                            <div>Matches: {yaraTest.matches?.length ?? 0}{yaraTest.errors?.length ? ` · errors: ${yaraTest.errors.join('; ')}` : ''}</div>
+                            {(yaraTest.matches ?? []).map((m: any, i: number) => (
+                              <div key={i} className="mt-1 font-mono text-[11px] text-slate-300">{m.rule}: {(m.matched_strings ?? []).map((s: any) => `${s.id}@${s.offset}`).join(', ')}</div>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="card grid min-w-0 gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Run YARA scan on a host</h3>
+                <div className="grid gap-1.5 sm:grid-cols-2">
+                  <label className="grid gap-1 text-[11px] text-slate-500">Agent / asset
+                    <select className="input min-w-0" value={scanForm.agent_id} onChange={(e) => setScanForm({ ...scanForm, agent_id: e.target.value })} aria-label="Agent for YARA scan">
+                      <option value="">Select online agent</option>
+                      {agents.map((a: any) => <option key={a.id} value={a.id}>{a.name || a.hostname} ({a.os}, {a.status})</option>)}
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-500">Max files
+                    <input className="input min-w-0" type="number" min={1} max={5000} value={scanForm.max_files} onChange={(e) => setScanForm({ ...scanForm, max_files: e.target.value })} aria-label="Max files to scan" />
+                  </label>
+                  <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Paths (optional, comma or newline separated; defaults per OS)
+                    <input className="input min-w-0" placeholder="e.g. /tmp, /var/www or C:\\Users\\Public" value={scanForm.paths} onChange={(e) => setScanForm({ ...scanForm, paths: e.target.value })} aria-label="Scan paths" />
+                  </label>
+                </div>
+                <button className="btn" onClick={runYaraScan} disabled={!scanForm.agent_id || busy === 'yscan'}><ScanSearch size={13} aria-hidden="true" /> Queue scan with enabled rules</button>
+                <div className="text-[11px] text-slate-500">Scans use bounded local files only. Matches become YARA events and high/critical incidents, and propose quarantine actions.</div>
+                {(yaraMatchEvents ?? []).length > 0 && (
+                  <div className="grid gap-1 border-t border-line/60 pt-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Recent YARA match events</div>
+                    {yaraMatchEvents.slice(0, 6).map((ev: any) => (
+                      <div key={ev.id} className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px]">
+                        <Pill text={ev.severity} />
+                        <span className="min-w-0 flex-1 truncate font-mono text-slate-300">{ev.file_path || ev.message}</span>
+                        <span className="text-[10.5px] text-slate-500">{ev.hostname} · {ago(ev.ts)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="card grid min-w-0 gap-2">
+                <h3 className="text-[13px] font-semibold text-slate-100">Correlation detections ({corrRules.length})</h3>
+                <div className="grid max-h-[300px] gap-1.5 overflow-y-auto">
+                  {corrRules.map((r: any) => (
+                    <div key={r.id} className="grid min-w-0 gap-1 rounded-md border border-line/50 px-2.5 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[11px] text-slate-500">{r.id}</span>
+                        <span className="min-w-0 break-words text-[12.5px] font-medium text-slate-100">{r.name}</span>
+                        <Pill text={r.severity} />
+                      </div>
+                      <div className="min-w-0 break-words text-[11.5px] text-slate-400">{r.description}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------- RESPONSE */}
+      {tab === 'response' && (
+        <div className="grid min-w-0 gap-3">
+          {settings && (
+            <div className="card grid min-w-0 gap-2">
+              <h3 className="text-[13px] font-semibold text-slate-100">AiDR automation settings</h3>
+              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                <label className="grid gap-1 text-[11px] text-slate-500">Auto AI review
+                  <select className="input min-w-0" value={settings.auto_review ? '1' : '0'} onChange={(e) => setSettings({ ...settings, auto_review: e.target.value === '1' })} aria-label="Auto AI review">
+                    <option value="1">Enabled — review new incidents automatically</option>
+                    <option value="0">Disabled — manual review only</option>
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[11px] text-slate-500">AI response mode
+                  <select className="input min-w-0" value={settings.auto_response} onChange={(e) => setSettings({ ...settings, auto_response: e.target.value })} aria-label="AI response mode">
+                    <option value="propose">Propose actions for approval</option>
+                    <option value="auto_block">Auto-block high/critical IPs and quarantine files</option>
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[11px] text-slate-500">Event collection interval (seconds, 0 = manual)
+                  <input className="input min-w-0" type="number" min={0} max={3600} value={settings.collect_interval_seconds} onChange={(e) => setSettings({ ...settings, collect_interval_seconds: Number(e.target.value) })} aria-label="Event collection interval" />
+                </label>
+                <label className="grid gap-1 text-[11px] text-slate-500">Event retention (days)
+                  <input className="input min-w-0" type="number" min={1} max={365} value={settings.retention_days} onChange={(e) => setSettings({ ...settings, retention_days: Number(e.target.value) })} aria-label="Event retention days" />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button className="btn" onClick={saveSettings} disabled={busy === 'settings'}><Save size={13} aria-hidden="true" /> Save settings</button>
+                <span className="text-[11px] text-slate-500">High/critical blocks and file quarantines require approval unless auto-block mode is selected. Isolation is never auto-approved.</span>
+              </div>
+            </div>
+          )}
+
+          {activeBlocks.length > 0 && (
+            <div className="card grid min-w-0 gap-2">
+              <h3 className="text-[13px] font-semibold text-slate-100">Active IP blocks ({activeBlocks.length})</h3>
+              <div className="grid gap-1.5">
+                {activeBlocks.map((a: any) => (
+                  <div key={a.id} className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-line/60 px-2.5 py-2 text-[12px]">
+                    <Pill text="blocked" />
+                    <span className="font-mono text-slate-100">{a.target}</span>
+                    <span className="text-slate-500">on {a.agent_id}</span>
+                    <span className="text-slate-500">{ago(a.completed_at)}</span>
+                    <button className="btn-sec ml-auto !min-h-[30px] !px-2 !py-1 text-[11px]" disabled={!!busy} onClick={() => actionOp(a.id, 'revert')}><Unlock size={12} aria-hidden="true" /> Unblock (approval)</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="card grid min-w-0 gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[13px] font-semibold text-slate-100">Response actions</h3>
+              <select className="input w-full sm:w-auto" value={actionStatusFilter} onChange={(e) => setActionStatusFilter(e.target.value)} aria-label="Filter actions by status">
+                <option value="">All statuses</option>
+                {['pending_approval', 'queued', 'succeeded', 'failed', 'rejected', 'reverted'].map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <button className="btn-sec" onClick={loadActions} disabled={busy !== ''}><RefreshCw size={13} aria-hidden="true" /> Refresh</button>
+              <span className="ml-auto text-[11px] text-slate-500">{actions.length} actions</span>
+            </div>
+            {actions.length === 0 ? <Empty msg="No response actions yet. Actions proposed by AI or created manually appear here for approval." /> : (
+              <div className="grid gap-1.5">
+                {actions.map((a: any) => (
+                  <div key={a.id} className="grid min-w-0 gap-1 rounded-lg border border-line/60 bg-white/[0.015] p-2.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <span className="font-mono text-[11px] text-slate-500">#{a.id}</span>
+                      <Pill text={a.action_type} />
+                      <span className="min-w-0 flex-1 break-all font-mono text-[12px] text-slate-100">{a.target}</span>
+                      <Pill text={a.status} />
+                      <Pill text={a.mode} />
+                      {a.incident_id ? <button className="text-[11px] text-accent-soft hover:underline" onClick={() => { setTab('incidents'); openIncident(a.incident_id); }}>incident #{a.incident_id}</button> : null}
+                      <span className="text-[10.5px] text-slate-500">{ago(a.created_at)}</span>
+                    </div>
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                      <span>agent: <span className="font-mono text-slate-400">{a.agent_id || '—'}</span></span>
+                      {a.asset_id && <span>asset #{a.asset_id}</span>}
+                      {a.reason && <span className="min-w-0 break-words">· {a.reason}</span>}
+                      {a.job_id && <span className="font-mono">· job {a.job_id} {a.job_status ? `(${a.job_status})` : ''}</span>}
+                      {a.approved_by && <span>· approved by {a.approved_by}</span>}
+                    </div>
+                    {a.params && Object.keys(a.params).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 text-[10.5px] text-slate-400">
+                        {Object.entries(a.params).map(([k, v]) => (String(v) !== '' && String(v) !== 'undefined') ? <span key={k} className="badge border border-line/50 font-mono">{k}={Array.isArray(v) ? (v as any[]).join(',') : String(v)}</span> : null)}
+                      </div>
+                    )}
+                    {a.error && <div className="min-w-0 break-words text-[11.5px] text-red-300">Error: {a.error}</div>}
+                    {a.status === 'succeeded' && a.result && Object.keys(a.result).length > 0 && (
+                      <details>
+                        <summary className="cursor-pointer text-[11px] text-slate-400 hover:text-slate-200">Execution result</summary>
+                        <pre className="mt-1 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line/60 bg-black/30 p-2 font-mono text-[10.5px] text-slate-300">{pretty(a.result)}</pre>
+                      </details>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {a.status === 'pending_approval' && (
+                        <>
+                          <button className="btn !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" disabled={!!busy} onClick={() => actionOp(a.id, 'approve')}><Check size={12} aria-hidden="true" /> Approve &amp; execute</button>
+                          <button className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" disabled={!!busy} onClick={() => actionOp(a.id, 'reject')}><X size={12} aria-hidden="true" /> Reject</button>
+                        </>
+                      )}
+                      {a.status === 'succeeded' && a.reversible && !actions.some((x) => x.revert_of === a.id && x.status !== 'failed' && x.status !== 'rejected') && (
+                        <button className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" disabled={!!busy} onClick={() => actionOp(a.id, 'revert')}><RotateCcw size={12} aria-hidden="true" /> Revert</button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ------------------------------------------------------------- FIREWALL */}
+      {tab === 'firewall' && (
+        <div className="grid min-w-0 gap-3">
+          <div className="grid min-w-0 gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {!firewall?.hosts?.length && <Empty msg="No AVDS agents available for host firewall control." />}
+              {(firewall?.hosts ?? []).map((h: any) => (
+                <button key={h.agent_id} type="button" onClick={() => setFwAgent(h.agent_id)}
+                  className={`grid min-w-[220px] flex-1 gap-1 rounded-lg border p-2.5 text-left transition-colors sm:flex-none ${fwAgent === h.agent_id ? 'border-accent/60 bg-accent/[0.06]' : 'border-line/60 bg-white/[0.015] hover:border-line'}`}>
+                  <div className="flex items-center gap-1.5">
+                    <span className="min-w-0 truncate text-[12.5px] font-semibold text-slate-100">{h.hostname || h.agent_name}</span>
+                    <Pill text={h.online ? 'online' : 'offline'} />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
+                    <span className="uppercase">{h.os}</span>
+                    <span>· {h.snapshot?.engine || 'no snapshot'}</span>
+                    <span>· {h.snapshot?.rule_count ?? 0} rules</span>
+                    <span>· {h.snapshot?.collected_at ? ago(h.snapshot.collected_at) : 'never synced'}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    <span className={`badge border text-[10px] ${h.firewall_module_enabled ? 'border-emerald-400/30 text-emerald-200' : 'border-red-400/30 text-red-300'}`}>firewall {h.firewall_module_enabled ? 'on' : 'off'}</span>
+                    <span className={`badge border text-[10px] ${h.response_module_enabled ? 'border-emerald-400/30 text-emerald-200' : 'border-amber-400/30 text-amber-200'}`}>response {h.response_module_enabled ? 'on' : 'off'}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+            {selectedHost && (
+              <div className="card flex flex-wrap items-center gap-2">
+                <span className="text-[12.5px] text-slate-300">Managing <span className="font-semibold text-slate-100">{hostLabel(selectedHost)}</span></span>
+                {selectedHost.asset_name && <span className="text-[11px] text-slate-500">asset: {selectedHost.asset_name}</span>}
+                <button className="btn-sec" onClick={() => refreshFirewall(selectedHost.agent_id)} disabled={busy === `fwref-${selectedHost.agent_id}` || !selectedHost.firewall_module_enabled}>
+                  <RefreshCw size={13} aria-hidden="true" /> Refresh host rules
+                </button>
+                {!selectedHost.response_module_enabled && (
+                  <span className="text-[11.5px] text-amber-300">Enable the <span className="font-mono">aidr.response</span> module for this agent in AVDS Agents before approving firewall changes.</span>
+                )}
+                {selectedHost.snapshot?.error && <span className="text-[11.5px] text-red-300">Snapshot error: {selectedHost.snapshot.error}</span>}
+                {selectedHost.snapshot?.collected_at && <span className="ml-auto text-[11px] text-slate-500">snapshot {fmt(selectedHost.snapshot.collected_at)}</span>}
+              </div>
+            )}
+          </div>
+
+          {selectedHost && (
+            <>
+              <div className="grid min-w-0 gap-3 xl:grid-cols-2">
+                <div className="card grid min-w-0 gap-2">
+                  <h3 className="text-[13px] font-semibold text-slate-100">Add managed host firewall rule (ingress / egress)</h3>
+                  <div className="grid gap-1.5 sm:grid-cols-2">
+                    <label className="grid gap-1 text-[11px] text-slate-500">Rule name
+                      <input className="input min-w-0" placeholder="e.g. block-ssh-badnet" value={fwForm.name} onChange={(e) => setFwForm({ ...fwForm, name: e.target.value })} aria-label="Firewall rule name" />
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500">Action
+                      <select className="input min-w-0" value={fwForm.action} onChange={(e) => setFwForm({ ...fwForm, action: e.target.value })} aria-label="Firewall rule action">
+                        <option value="block">Block</option>
+                        <option value="allow">Allow</option>
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500">Direction
+                      <select className="input min-w-0" value={fwForm.direction} onChange={(e) => setFwForm({ ...fwForm, direction: e.target.value })} aria-label="Firewall rule direction">
+                        <option value="inbound">Inbound (ingress)</option>
+                        <option value="outbound">Outbound (egress)</option>
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500">Protocol
+                      <select className="input min-w-0" value={fwForm.protocol} onChange={(e) => setFwForm({ ...fwForm, protocol: e.target.value, port: e.target.value === 'tcp' || e.target.value === 'udp' ? fwForm.port : '' })} aria-label="Firewall rule protocol">
+                        <option value="any">Any</option>
+                        <option value="tcp">TCP</option>
+                        <option value="udp">UDP</option>
+                        <option value="icmp">ICMP</option>
+                      </select>
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500">Port (optional, N or N:M for TCP/UDP)
+                      <input className="input min-w-0" placeholder="e.g. 22 or 8000:8100" value={fwForm.port} disabled={fwForm.protocol !== 'tcp' && fwForm.protocol !== 'udp'} onChange={(e) => setFwForm({ ...fwForm, port: e.target.value })} aria-label="Firewall rule port" />
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500">Remote (IP/CIDR or any)
+                      <input className="input min-w-0" placeholder="any or 203.0.113.0/24" value={fwForm.remote} onChange={(e) => setFwForm({ ...fwForm, remote: e.target.value })} aria-label="Firewall rule remote CIDR" />
+                    </label>
+                    <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Reason
+                      <input className="input min-w-0" placeholder="Why this rule is needed" value={fwForm.reason} onChange={(e) => setFwForm({ ...fwForm, reason: e.target.value })} aria-label="Firewall rule reason" />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button className="btn" onClick={addFirewallRule} disabled={fwForm.name.trim().length < 2 || busy === 'fwadd'}><Plus size={13} aria-hidden="true" /> Create rule (pending approval)</button>
+                    <span className="text-[11px] text-slate-500">Rules apply as a managed chain/prefix on the host and can be removed later.</span>
+                  </div>
+                </div>
+
+                <div className="card grid min-w-0 content-start gap-2">
+                  <h3 className="text-[13px] font-semibold text-slate-100">Host default policy</h3>
+                  {Object.keys(selectedHost.snapshot?.policy ?? {}).length === 0 ? (
+                    <div className="text-[12px] text-slate-500">No policy snapshot yet. Click “Refresh host rules”.</div>
+                  ) : (
+                    <div className="grid gap-1">
+                      {Object.entries(selectedHost.snapshot.policy).map(([k, v]: any) => (
+                        <div key={k} className="flex min-w-0 items-center gap-2 rounded-md border border-line/50 px-2 py-1.5 text-[11.5px]">
+                          <span className="min-w-0 flex-1 break-all font-mono text-slate-300">{k}</span>
+                          {typeof v === 'object' ? (
+                            <span className="flex flex-wrap gap-1 font-mono text-[10.5px] text-slate-400">
+                              {Object.entries(v).map(([kk, vv]) => <span key={kk} className="badge border border-line/50">{kk}={String(vv)}</span>)}
+                            </span>
+                          ) : <Pill text={String(v)} />}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="text-[11px] text-slate-500">Control plane traffic to the CivicShield server is always allowed during host isolation.</div>
+                  {(selectedHost.pending_actions ?? []).length > 0 && (
+                    <div className="grid gap-1.5 border-t border-line/60 pt-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Pending firewall actions on this host</div>
+                      {selectedHost.pending_actions.map((a: any) => (
+                        <div key={a.id} className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-amber-400/30 bg-amber-400/[0.05] px-2 py-1.5 text-[11.5px]">
+                          <span className="font-mono text-slate-500">#{a.id}</span>
+                          <Pill text={a.action_type} />
+                          <span className="min-w-0 flex-1 break-all font-mono text-slate-200">{a.target}</span>
+                          <Pill text={a.status} />
+                          <button className="btn !min-h-[28px] !px-2 !py-1 text-[11px]" disabled={!!busy} onClick={() => actionOp(a.id, 'approve')}>Approve</button>
+                          <button className="btn-sec !min-h-[28px] !px-2 !py-1 text-[11px]" disabled={!!busy} onClick={() => actionOp(a.id, 'reject')}>Reject</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="card grid min-w-0 gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[13px] font-semibold text-slate-100">Managed rules ({(selectedHost.managed_rules ?? []).length})</h3>
+                  <span className="text-[11px] text-slate-500">Applied by CivicShield AiDR</span>
+                </div>
+                {(selectedHost.managed_rules ?? []).length === 0 ? <div className="text-[12px] text-slate-500">No managed rules applied on this host.</div> : (
+                  <div className="grid gap-1.5">
+                    {selectedHost.managed_rules.map((r: any) => (
+                      <div key={r.name} className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-line/60 px-2.5 py-2 text-[11.5px]">
+                        <span className="min-w-0 break-all font-mono font-medium text-slate-100">{r.name}</span>
+                        <Pill text={r.action} />
+                        <Pill text={r.direction} />
+                        <span className="font-mono text-slate-400">{r.protocol}{r.port ? `:${r.port}` : ''}</span>
+                        <span className="font-mono text-slate-400">remote {r.remote}</span>
+                        <span className="text-[10.5px] text-slate-500">action #{r.action_id} · {ago(r.completed_at)}</span>
+                        <button className="btn-sec ml-auto !min-h-[28px] !px-2 !py-1 text-[11px] !text-red-300" disabled={!!busy} onClick={() => removeFirewallRule(selectedHost, r.name)}><Trash2 size={12} aria-hidden="true" /> Remove (approval)</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="card grid min-w-0 gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-[13px] font-semibold text-slate-100">Observed host firewall rules ({filteredFwRules.length}/{fwRules.length})</h3>
+                  <div className="relative min-w-0 flex-1 basis-[200px]">
+                    <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden="true" />
+                    <input className="input w-full pl-8" placeholder="Filter observed rules (chain, port, action, CIDR…)" value={fwFilter} onChange={(e) => { setFwFilter(e.target.value); setFwVisible(80); }} aria-label="Filter observed firewall rules" />
+                  </div>
+                </div>
+                {!selectedHost.snapshot ? <div className="text-[12px] text-slate-500">No host firewall snapshot yet. Click “Refresh host rules”.</div>
+                  : !selectedHost.snapshot.supported ? <div className="text-[12px] text-slate-500">Host firewall listing not supported: {selectedHost.snapshot.error || 'unavailable'}</div>
+                  : filteredFwRules.length === 0 ? <div className="text-[12px] text-slate-500">No observed rules match.</div> : (
+                    <div className="grid gap-1">
+                      {filteredFwRules.slice(0, fwVisible).map((r: any, idx: number) => (
+                        <div key={idx} className="grid min-w-0 gap-1 rounded-md border border-line/50 px-2.5 py-1.5 text-[11.5px] sm:grid-cols-[auto_1fr] sm:items-center sm:gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {r.managed && <Pill text="managed" />}
+                            {r.direction && <Pill text={String(r.direction).toLowerCase()} />}
+                            {r.action && <Pill text={String(r.action).toLowerCase()} />}
+                            {r.family && <span className="badge border border-line/50 text-[10px] text-slate-400">{r.family}</span>}
+                            {r.chain && <span className="badge border border-line/50 font-mono text-[10px] text-slate-300">{r.chain}</span>}
+                            {r.name && <span className="min-w-0 break-all font-mono text-[11px] text-slate-100">{r.name}</span>}
+                          </div>
+                          <div className="min-w-0 break-words font-mono text-[10.5px] text-slate-400">
+                            {r.rule || `${r.protocol || ''}${r.port ? `:${r.port}` : ''} remote=${r.remote || 'any'}`}
+                          </div>
+                        </div>
+                      ))}
+                      {filteredFwRules.length > fwVisible && (
+                        <button className="btn-sec mx-auto" onClick={() => setFwVisible((n) => n + 120)}>Show more ({filteredFwRules.length - fwVisible} remaining)</button>
+                      )}
+                    </div>
+                  )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </Page>
+  );
+}

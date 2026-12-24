@@ -48,14 +48,31 @@ def auth_status(db: Session = Depends(get_db)):
 
 
 @router.post("/login")
-def auth_login(body: LoginIn, db: Session = Depends(get_db)):
+def auth_login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
+    client_ip = ""
+    try:
+        fwd = request.headers.get("x-forwarded-for", "")
+        client_ip = (fwd.split(",")[0].strip() if fwd else
+                     (request.client.host if request.client else ""))
+    except Exception:  # noqa: BLE001
+        client_ip = ""
     user = auth.authenticate(db, body.username, body.password)
     if user is None:
         db.add(AuditEvent(actor="anonymous", action="auth.login_failed",
                           detail=f"username={body.username[:64]}"))
         db.commit()
+        try:
+            from app.aidr import service as aidr_service
+            aidr_service.console_auth_event(db, body.username, "failure", client_ip)
+        except Exception:  # noqa: BLE001
+            pass
         raise HTTPException(401, "invalid username or password")
     session = auth.create_session(db, user, actor=user.username)
+    try:
+        from app.aidr import service as aidr_service
+        aidr_service.console_auth_event(db, user.username, "success", client_ip)
+    except Exception:  # noqa: BLE001
+        pass
     return {"token": session["token"], "username": session["username"],
             "role": session["role"], "expires_at": session["expires_at"]}
 

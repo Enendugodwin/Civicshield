@@ -19,6 +19,192 @@ class BasePlatform:
     def __init__(self, hostname: str | None = None):
         self.hostname = hostname or _platform.node() or "unknown-host"
         self._started = time.time()
+        self.state_dir: str | None = None
+
+    # ------------------------------------------------------------ AiDR hooks
+    def collect_security_events(self, limit: int = 100,
+                                state: dict | None = None) -> tuple[list, dict]:
+        """Collect new host security log records since the persisted cursor."""
+        return [], (state or {})
+
+    def default_scan_paths(self) -> List[str]:
+        return []
+
+    def run_yara_scan(self, rules: List[Dict[str, str]], paths: List[str] | None = None,
+                      max_files: int = 1000, max_bytes: int = 2_000_000) -> Dict[str, Any]:
+        """Scan bounded local files with the pure-Python YARA-subset engine."""
+        import hashlib
+        import json
+        import os
+        from ..yara_lite import YaraError, compile_source, scan_bytes
+
+        compiled = []
+        errors: List[str] = []
+        for item in rules or []:
+            try:
+                for rule in compile_source(str(item.get("source") or "")):
+                    rule.meta.setdefault("library_name", str(item.get("name") or ""))
+                    compiled.append(rule)
+            except YaraError as exc:
+                errors.append(f"{item.get('name')}: {exc}")
+        target_paths = [p for p in (paths or self.default_scan_paths()) if p]
+        skip_dirs = {".git", "node_modules", "__pycache__", "venv", ".venv", "proc", "sys",
+                     "dev", "run", "snap", "site-packages", "dist", "build"}
+        max_files = max(1, min(int(max_files or 1000), 5000))
+        max_bytes = max(1024, min(int(max_bytes or 2_000_000), 10_485_760))
+        scanned = 0
+        truncated = False
+        matches: List[Dict[str, Any]] = []
+        seen_files: set[str] = set()
+        for root_target in target_paths:
+            root_target = os.path.abspath(os.path.expanduser(root_target))
+            if not os.path.exists(root_target):
+                continue
+            candidates: List[str] = []
+            if os.path.isfile(root_target):
+                candidates = [root_target]
+            else:
+                for dirpath, dirnames, filenames in os.walk(root_target, followlinks=False):
+                    dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".")]
+                    for fn in filenames:
+                        candidates.append(os.path.join(dirpath, fn))
+            for path in sorted(candidates):
+                if scanned >= max_files:
+                    truncated = True
+                    break
+                if path in seen_files or os.path.islink(path):
+                    continue
+                seen_files.add(path)
+                try:
+                    st = os.stat(path)
+                    if not os.path.isfile(path) or st.st_size > max_bytes:
+                        continue
+                    with open(path, "rb") as fh:
+                        data = fh.read(max_bytes + 1)
+                    if len(data) > max_bytes:
+                        continue
+                except OSError:
+                    continue
+                scanned += 1
+                try:
+                    found = scan_bytes(compiled, data, filename=os.path.basename(path))
+                except Exception:  # noqa: BLE001 - one bad file must not stop the scan
+                    continue
+                if found:
+                    sha = hashlib.sha256(data).hexdigest()
+                    try:
+                        mtime = os.path.getmtime(path)
+                    except OSError:
+                        mtime = 0
+                    for m in found:
+                        meta = m.get("meta") or {}
+                        matches.append({
+                            "rule": m["rule"],
+                            "library_name": meta.get("library_name") or "",
+                            "tags": m.get("tags") or [],
+                            "meta": meta,
+                            "severity": str(meta.get("severity") or "medium").lower(),
+                            "matched_strings": m.get("matched_strings") or [],
+                            "path": path,
+                            "file_hash": sha,
+                            "size": st.st_size,
+                            "mtime": mtime,
+                        })
+            if truncated:
+                break
+        return {
+            "scanned": scanned,
+            "matches": matches,
+            "errors": errors,
+            "rules": len(compiled),
+            "paths": target_paths,
+            "truncated": truncated,
+            "engine": "yara-lite",
+        }
+
+    def list_firewall_rules(self) -> Dict[str, Any]:
+        return {"supported": False, "rules": [], "policy": {}, "error": "unsupported_platform"}
+
+    def apply_response_action(self, action: str, target: str,
+                              params: Dict[str, Any] | None = None) -> Dict[str, Any]:
+        return {"ok": False, "action": action, "target": target, "error": "unsupported_platform"}
+
+    # ------------------------------------------------------- quarantine helpers
+    def _quarantine_root(self):
+        from pathlib import Path
+        base = self.state_dir or "."
+        root = Path(base) / "quarantine"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+
+    def quarantine_file(self, target: str, reason: str = "") -> Dict[str, Any]:
+        import hashlib
+        import json
+        import os
+        import shutil
+        import uuid
+        src = os.path.abspath(os.path.expanduser(target))
+        if not os.path.isfile(src):
+            return {"ok": False, "error": "file_not_found", "target": target}
+        root = self._quarantine_root()
+        qid = uuid.uuid4().hex[:16]
+        dest = root / f"{qid}.bin"
+        try:
+            sha = hashlib.sha256()
+            with open(src, "rb") as fh:
+                for chunk in iter(lambda: fh.read(65536), b""):
+                    sha.update(chunk)
+            size = os.path.getsize(src)
+            mode = os.stat(src).st_mode & 0o777
+            try:
+                shutil.move(src, dest)
+            except OSError:
+                shutil.copy2(src, dest)
+                os.unlink(src)
+            meta = {"quarantine_id": qid, "original_path": src, "sha256": sha.hexdigest(),
+                    "size": size, "mode": mode, "reason": reason, "heuristic": True}
+            (root / f"{qid}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            try:
+                os.chmod(dest, 0)
+            except OSError:
+                pass
+            return {"ok": True, **meta, "quarantine_path": str(dest)}
+        except OSError as exc:
+            return {"ok": False, "error": f"quarantine_failed:{type(exc).__name__}", "detail": str(exc)[:200]}
+
+    def restore_file(self, target: str) -> Dict[str, Any]:
+        import json
+        import os
+        import shutil
+        root = self._quarantine_root()
+        meta = None
+        qfile = None
+        if (root / f"{target}.json").is_file():
+            meta = json.loads((root / f"{target}.json").read_text(encoding="utf-8"))
+            qfile = root / f"{target}.bin"
+        else:
+            for jf in sorted(root.glob("*.json"), reverse=True):
+                try:
+                    candidate = json.loads(jf.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if candidate.get("original_path") == target:
+                    meta, qfile = candidate, root / f"{candidate['quarantine_id']}.bin"
+                    break
+        if not meta or not qfile or not qfile.is_file():
+            return {"ok": False, "error": "quarantine_entry_not_found", "target": target}
+        try:
+            os.makedirs(os.path.dirname(meta["original_path"]) or ".", exist_ok=True)
+            try:
+                os.chmod(qfile, meta.get("mode") or 0o600)
+            except OSError:
+                pass
+            shutil.move(str(qfile), meta["original_path"])
+            (root / f"{meta['quarantine_id']}.json").unlink(missing_ok=True)
+            return {"ok": True, "restored_path": meta["original_path"],
+                    "quarantine_id": meta["quarantine_id"], "sha256": meta.get("sha256", "")}
+        except OSError as exc:
+            return {"ok": False, "error": f"restore_failed:{type(exc).__name__}", "detail": str(exc)[:200]}
 
     def os_version(self) -> str:
         return _platform.release()

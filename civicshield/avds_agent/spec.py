@@ -6,10 +6,11 @@ registry, approved configuration keys and version helpers. No I/O here.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any, Dict, Iterable, Optional, Tuple
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "1.1.0"
 MIN_SUPPORTED_VERSION_DEFAULT = "1.0.0"
 
 # ---------------------------------------------------------------------------
@@ -31,6 +32,10 @@ JOB_TYPES: Tuple[str, ...] = (
     "AGENT_ROLLBACK",
     "AGENT_UNINSTALL",
     "SHELL_COMMAND",
+    "COLLECT_SECURITY_EVENTS",
+    "YARA_SCAN",
+    "RESPONSE_ACTION",
+    "FIREWALL_LIST",
 )
 
 # Jobs that change host state, policy enforcement or agent lifecycle require
@@ -44,7 +49,17 @@ SENSITIVE_JOB_TYPES = frozenset({
     "AGENT_RESTART",
     "AGENT_UNINSTALL",
     "SHELL_COMMAND",
+    "RESPONSE_ACTION",
 })
+
+# AiDR response action allowlist (executed by the agent after approval).
+RESPONSE_ACTIONS = (
+    "block_ip", "unblock_ip", "kill_process", "quarantine_file", "restore_file",
+    "isolate_host", "restore_host",
+    "firewall_allow", "firewall_block", "firewall_remove",
+)
+FIREWALL_DIRECTIONS = ("inbound", "outbound")
+FIREWALL_PROTOCOLS = ("any", "tcp", "udp", "icmp")
 
 # ---------------------------------------------------------------------------
 # Capability / module registry. Executable capabilities only arrive through
@@ -161,6 +176,51 @@ MODULE_REGISTRY: Dict[str, Dict[str, Any]] = {
         "requires_approval": True,
         "default_enabled": True,
     },
+    "aidr.edr": {
+        "module_id": "aidr.edr",
+        "name": "AiDR Event & YARA Telemetry",
+        "version": "1.0.0",
+        "description": "Collects host security logs for the CivicShield AiDR SIEM and runs YARA file scans on operator-requested paths.",
+        "supported_os": ["linux", "windows"],
+        "supported_arch": _ANY_ARCH,
+        "required_permissions": ["read-only"],
+        "dependencies": [],
+        "operations": ["COLLECT_SECURITY_EVENTS", "YARA_SCAN"],
+        "compatibility": {"min_agent_version": "1.1.0"},
+        "can_enforce": False,
+        "requires_approval": False,
+        "default_enabled": True,
+    },
+    "aidr.firewall": {
+        "module_id": "aidr.firewall",
+        "name": "AiDR Host Firewall Control",
+        "version": "1.0.0",
+        "description": "Lists host firewall rules/policies and applies approved managed ingress/egress allow or block rules.",
+        "supported_os": ["linux", "windows"],
+        "supported_arch": _ANY_ARCH,
+        "required_permissions": ["root", "administrator"],
+        "dependencies": [],
+        "operations": ["FIREWALL_LIST"],
+        "compatibility": {"min_agent_version": "1.1.0"},
+        "can_enforce": False,
+        "requires_approval": False,
+        "default_enabled": True,
+    },
+    "aidr.response": {
+        "module_id": "aidr.response",
+        "name": "AiDR Response Actions",
+        "version": "1.0.0",
+        "description": "Approved XDR containment: block IPs, isolate hosts, kill processes, quarantine files and apply host firewall rules.",
+        "supported_os": ["linux", "windows"],
+        "supported_arch": _ANY_ARCH,
+        "required_permissions": ["root", "administrator"],
+        "dependencies": ["aidr.firewall"],
+        "operations": ["RESPONSE_ACTION"],
+        "compatibility": {"min_agent_version": "1.1.0"},
+        "can_enforce": True,
+        "requires_approval": True,
+        "default_enabled": False,
+    },
 }
 
 # Allowlisted enforcement actions a policy may request. The privileged helper
@@ -187,6 +247,11 @@ JOB_ALLOWED_KEYS: Dict[str, set] = {
     "POLICY_ROLLBACK": set(),
     "AGENT_UNINSTALL": {"confirm"},
     "SHELL_COMMAND": {"command", "timeout_seconds"},
+    "COLLECT_SECURITY_EVENTS": {"limit"},
+    "YARA_SCAN": {"rules", "paths", "max_files", "max_bytes"},
+    "RESPONSE_ACTION": {"action", "target", "reason", "allow_ips", "direction",
+                        "protocol", "port", "remote"},
+    "FIREWALL_LIST": set(),
 }
 
 # Approved agent configuration keys and their constraints. Unknown keys are
@@ -363,6 +428,117 @@ def validate_job_params(job_type: str, params: Any) -> Dict[str, Any]:
         out["command"] = command
         if "timeout_seconds" in params and params["timeout_seconds"] is not None:
             out["timeout_seconds"] = _as_int(params["timeout_seconds"], "timeout_seconds", 1, 60)
+    elif job_type == "COLLECT_SECURITY_EVENTS":
+        if "limit" in params and params["limit"] is not None:
+            out["limit"] = _as_int(params["limit"], "limit", 1, 300)
+    elif job_type == "YARA_SCAN":
+        rules = params.get("rules")
+        if not isinstance(rules, list) or not rules or len(rules) > 50:
+            raise ValueError("rules must be a non-empty list of at most 50 entries")
+        clean_rules = []
+        total = 0
+        for item in rules:
+            if not isinstance(item, dict):
+                raise ValueError("each rule must be an object")
+            rname = str(item.get("name") or "").strip()[:120]
+            src = item.get("source")
+            if not rname or not isinstance(src, str) or not src.strip() or len(src) > 20000:
+                raise ValueError("each rule needs name and source (<=20000 chars)")
+            total += len(src)
+            clean_rules.append({"name": rname, "source": src})
+        if total > 120000:
+            raise ValueError("combined YARA rules are too large")
+        out["rules"] = clean_rules
+        if "paths" in params and params["paths"] is not None:
+            paths = params["paths"]
+            if not isinstance(paths, list) or not (1 <= len(paths) <= 8):
+                raise ValueError("paths must be a list of 1..8 directories/files")
+            clean_paths = []
+            for p in paths:
+                if not isinstance(p, str) or not p.strip() or len(p) > 400 or "\x00" in p:
+                    raise ValueError("invalid scan path")
+                clean_paths.append(p.strip())
+            out["paths"] = clean_paths
+        if "max_files" in params and params["max_files"] is not None:
+            out["max_files"] = _as_int(params["max_files"], "max_files", 1, 5000)
+        if "max_bytes" in params and params["max_bytes"] is not None:
+            out["max_bytes"] = _as_int(params["max_bytes"], "max_bytes", 1024, 10485760)
+    elif job_type == "RESPONSE_ACTION":
+        action = str(params.get("action") or "").strip()
+        if action not in RESPONSE_ACTIONS:
+            raise ValueError(f"unsupported response action: {action!r}")
+        out["action"] = action
+        target = params.get("target")
+        if not isinstance(target, str):
+            raise ValueError("target must be a string")
+        target = target.strip()
+        if action in ("block_ip", "unblock_ip"):
+            try:
+                target = str(ipaddress.ip_address(target))
+            except ValueError as exc:
+                raise ValueError("target must be a valid IP address") from exc
+        elif action == "kill_process":
+            if not re.fullmatch(r"[A-Za-z0-9_.\- ]{1,120}", target):
+                raise ValueError("target must be a PID or process name")
+        elif action in ("quarantine_file", "restore_file"):
+            if not target or len(target) > 500 or "\x00" in target:
+                raise ValueError("target must be a file path or quarantine id")
+        elif action in ("isolate_host", "restore_host"):
+            target = target or "host"
+            if target not in ("host", "all"):
+                raise ValueError("target must be 'host' or 'all'")
+        else:  # firewall actions
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.:-]{1,60}", target):
+                raise ValueError("target must be a 2..61 char rule name (letters, digits, space _ . : -)")
+            if action in ("firewall_allow", "firewall_block"):
+                direction = str(params.get("direction") or "").strip().lower()
+                if direction not in FIREWALL_DIRECTIONS:
+                    raise ValueError("direction must be inbound or outbound")
+                out["direction"] = direction
+                protocol = str(params.get("protocol") or "any").strip().lower()
+                if protocol not in FIREWALL_PROTOCOLS:
+                    raise ValueError("protocol must be any, tcp, udp or icmp")
+                out["protocol"] = protocol
+                port = str(params.get("port") or "").strip()
+                if port:
+                    if protocol not in ("tcp", "udp"):
+                        raise ValueError("port is only valid with tcp or udp")
+                    m = re.fullmatch(r"(\d{1,5})(?::(\d{1,5}))?", port)
+                    if not m:
+                        raise ValueError("port must be N or N:M")
+                    for g in m.groups():
+                        if g is not None and not (1 <= int(g) <= 65535):
+                            raise ValueError("port out of range")
+                    out["port"] = port
+                remote = str(params.get("remote") or "any").strip() or "any"
+                if remote.lower() != "any":
+                    try:
+                        remote = str(ipaddress.ip_network(remote, strict=False))
+                    except ValueError as exc:
+                        raise ValueError("remote must be an IP/CIDR or 'any'") from exc
+                else:
+                    remote = "any"
+                out["remote"] = remote
+        if action == "firewall_remove":
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _.:-]{1,60}", target):
+                raise ValueError("target must be a managed rule name")
+        out["target"] = target
+        reason = params.get("reason")
+        if reason is not None:
+            if not isinstance(reason, str) or len(reason) > 500:
+                raise ValueError("reason must be a string <=500 chars")
+            out["reason"] = reason
+        allow_ips = params.get("allow_ips")
+        if allow_ips is not None:
+            if not isinstance(allow_ips, list) or len(allow_ips) > 8:
+                raise ValueError("allow_ips must be a list of at most 8 IPs")
+            clean_ips = []
+            for ip in allow_ips:
+                try:
+                    clean_ips.append(str(ipaddress.ip_address(str(ip).strip())))
+                except ValueError as exc:
+                    raise ValueError("allow_ips entries must be valid IP addresses") from exc
+            out["allow_ips"] = clean_ips
     return out
 
 

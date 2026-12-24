@@ -218,6 +218,20 @@ class Incident(Base):
     severity = Column(String, default="medium")
     commander = Column(String, default="")
     created_at = Column(Float, default=_ts)
+    # AiDR additions (additive columns; existing rows default safely)
+    source = Column(String, default="manual")  # manual | aidr | correlation
+    category = Column(String, default="")
+    assignee = Column(String, default="")
+    dedupe_key = Column(String, default="")
+    ai_status = Column(String, default="")  # pending | reviewed | failed
+    ai_summary = Column(Text, default="")
+    ai_severity = Column(String, default="")
+    ai_confidence = Column(Float, default=0.0)
+    last_event_at = Column(Float, default=0.0)
+    event_count = Column(Integer, default=0)
+    details_json = Column(Text, default="{}")
+    updated_at = Column(Float, default=0.0)
+    closed_at = Column(Float, default=0.0)
 
 
 class IncidentEvent(Base):

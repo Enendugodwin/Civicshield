@@ -47,6 +47,23 @@ class UpdateManager:
             self._save_state()
             self.store.write_json(f"versions/{version}/slot.json",
                                   {"version": version, "kind": "builtin"})
+            return
+        current = str(self.state.get("current") or "")
+        try:
+            newer = compare_versions(version, current) > 0
+        except ValueError:
+            newer = False
+        slot = (self.state.get("slots") or {}).get(current) or {}
+        # In-place source deployments (installer refresh) bump the code version;
+        # reflect that in the local version state when the active slot is builtin.
+        if newer and slot.get("kind", "builtin") == "builtin":
+            self.state["previous"] = current
+            self.state["current"] = version
+            self.state.setdefault("slots", {})[version] = {
+                "kind": "builtin", "installed_at": time.time()}
+            self._save_state()
+            self.store.write_json(f"versions/{version}/slot.json",
+                                  {"version": version, "kind": "builtin"})
 
     @property
     def current_version(self) -> str:

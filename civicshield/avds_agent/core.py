@@ -91,6 +91,10 @@ class AVDSAgent:
                  hooks: Optional[Dict[str, Any]] = None):
         self.store = LocalStore(state_dir)
         self.platform = platform
+        try:
+            self.platform.state_dir = str(self.store.root)
+        except Exception:  # noqa: BLE001
+            pass
         self.transport = transport or HttpTransport(api_base or "")
         self._hooks = hooks or {}
         self.fail_activation_versions = set(self._hooks.get("fail_activation_versions", []))
@@ -796,6 +800,39 @@ class AVDSAgent:
                                     {"job_id": job_id, "exit_code": res.get("exit_code"),
                                      "duration_ms": res.get("duration_ms")})
                 return finish("succeeded", res)
+            if job_type == "COLLECT_SECURITY_EVENTS":
+                state = self.store.read_json("aidr_event_state.json", {}) or {}
+                events, new_state = self.platform.collect_security_events(
+                    limit=int(params.get("limit") or 100), state=state)
+                if new_state:
+                    self.store.write_json("aidr_event_state.json", new_state)
+                self._add_telemetry("info", "aidr", f"collected {len(events)} security events",
+                                    {"job_id": job_id, "count": len(events)})
+                return finish("succeeded", {"events": events, "count": len(events),
+                                            "collected_at": time.time()})
+            if job_type == "YARA_SCAN":
+                res = self.platform.run_yara_scan(
+                    rules=params.get("rules") or [], paths=params.get("paths"),
+                    max_files=int(params.get("max_files") or 1000),
+                    max_bytes=int(params.get("max_bytes") or 2_000_000))
+                self._add_telemetry("info", "aidr", f"yara scan: {res.get('scanned', 0)} files, "
+                                    f"{len(res.get('matches') or [])} matches",
+                                    {"job_id": job_id, "scanned": res.get("scanned"),
+                                     "matches": len(res.get("matches") or [])})
+                return finish("succeeded", res)
+            if job_type == "FIREWALL_LIST":
+                res = self.platform.list_firewall_rules()
+                return finish("succeeded", res)
+            if job_type == "RESPONSE_ACTION":
+                res = self.platform.apply_response_action(
+                    params["action"], params["target"], params)
+                if not isinstance(res, dict):
+                    res = {"ok": False, "error": "invalid_response"}
+                if res.get("ok"):
+                    self._add_telemetry("warning", "aidr", f"response action {params['action']} executed",
+                                        {"job_id": job_id, "target": params["target"]})
+                    return finish("succeeded", res)
+                return finish("failed", res, str(res.get("error") or "response_action_failed"))
             return finish("failed", {}, "unsupported_job")
         except Exception as exc:  # noqa: BLE001 - never crash the agent loop on a job
             self._add_telemetry("error", "job", f"job {job_type} raised {type(exc).__name__}",

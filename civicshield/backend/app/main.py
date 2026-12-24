@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import Base, SessionLocal, engine, get_db
@@ -37,6 +38,9 @@ from app.models.models import (
 )
 from app.schemas.schemas import AssetOut, RelationshipOut, ServiceOut
 from app.avds import models as _avds_models  # noqa: F401  (create AVDS tables)
+from app.aidr import models as _aidr_models  # noqa: F401  (create AiDR tables)
+from app.aidr import service as aidr_service
+from app.aidr.router import router as aidr_router
 from app import detection, governance, protector, review, vuln_intel
 from app.detection_rules import router as detection_rules_router
 from app.governance_router import router as governance_router
@@ -109,6 +113,11 @@ try:
 except Exception:
     pass
 
+try:
+    aidr_service.ensure_schema()
+except Exception:
+    pass
+
 from contextlib import asynccontextmanager
 
 
@@ -136,6 +145,10 @@ async def _lifespan(app: FastAPI):
     except Exception:
         pass
     try:
+        aidr_service.startup_seed()
+    except Exception:
+        pass
+    try:
         protector.enable_wal()
     except Exception:
         pass
@@ -150,6 +163,10 @@ async def _lifespan(app: FastAPI):
         pass
     try:
         protector.ensure_started()
+    except Exception:
+        pass
+    try:
+        aidr_service.ensure_started()
     except Exception:
         pass
     yield
@@ -176,6 +193,7 @@ app.include_router(governance_router)
 
 from app.avds.router import router as avds_router
 app.include_router(avds_router)
+app.include_router(aidr_router)
 
 try:
     from app.auth_router import router as auth_router
@@ -992,18 +1010,22 @@ class IncidentIn(BaseModel):
 def api_incident_create(body: IncidentIn, db: Session = Depends(get_db)):
     if body.severity not in ("critical", "high", "medium", "low"):
         raise HTTPException(422, "unknown severity")
-    r = Incident(title=body.title, severity=body.severity, commander=body.commander)
+    now = time.time()
+    r = Incident(title=body.title, severity=body.severity, commander=body.commander,
+                 source="manual", created_at=now, updated_at=now, last_event_at=now)
     db.add(r)
     db.commit()
     db.refresh(r)
     audit(db, "operator", "incident_created", f"id={r.id} severity={r.severity}")
-    return {"id": r.id, "title": r.title, "severity": r.severity, "commander": r.commander}
+    return aidr_service.serialize_incident_row(r)
 
 
 @app.get("/api/incidents")
 def api_incidents(db: Session = Depends(get_db)):
-    return [{"id": r.id, "title": r.title, "status": r.status,
-             "severity": r.severity or "medium", "commander": r.commander or ""} for r in db.query(Incident).all()]
+    rows = (db.query(Incident)
+            .order_by(func.coalesce(Incident.last_event_at, Incident.created_at).desc())
+            .all())
+    return [aidr_service.serialize_incident_row(r) for r in rows]
 
 
 CONTAINMENT_BY_CATEGORY = {
@@ -1024,6 +1046,7 @@ def _incident_or_404(db: Session, iid: int) -> Incident:
 @app.get("/api/incidents/{iid}")
 def api_incident_detail(iid: int, db: Session = Depends(get_db)):
     from app.models.models import IncidentFindingLink as Link
+    from app.aidr.models import AiDRReview, ResponseAction, SecurityEvent
     inc = _incident_or_404(db, iid)
     events = db.query(IncidentEvent).filter(IncidentEvent.incident_id == iid).order_by(IncidentEvent.ts).all()
     links = db.query(Link).filter(Link.incident_id == iid).all()
@@ -1033,15 +1056,25 @@ def api_incident_detail(iid: int, db: Session = Depends(get_db)):
         if f:
             findings.append({"id": f.id, "rule_id": f.rule_id, "asset_id": f.asset_id,
                              "severity": f.severity, "status": f.status, "detail": f.detail})
-    return {"id": inc.id, "title": inc.title, "status": inc.status,
-            "severity": inc.severity or "medium", "commander": inc.commander or "",
+    aidr_events = (db.query(SecurityEvent).filter(SecurityEvent.incident_id == iid)
+                   .order_by(SecurityEvent.ts.desc(), SecurityEvent.id.desc()).limit(200).all())
+    reviews = (db.query(AiDRReview).filter(AiDRReview.incident_id == iid)
+               .order_by(AiDRReview.id.desc()).limit(20).all())
+    actions = (db.query(ResponseAction).filter(ResponseAction.incident_id == iid)
+               .order_by(ResponseAction.id.desc()).limit(100).all())
+    base = aidr_service.serialize_incident_row(inc)
+    return {**base,
             "events": [{"id": e.id, "ts": e.ts, "kind": e.kind, "detail": e.detail} for e in events],
-            "findings": findings}
+            "findings": findings,
+            "ai_events": [aidr_service.serialize_event(e) for e in aidr_events],
+            "reviews": [aidr_service.serialize_review(r) for r in reviews],
+            "actions": [aidr_service.serialize_action(a) for a in actions]}
 
 
 class IncidentPatch(BaseModel):
     status: str | None = None
     commander: str | None = Field(default=None, max_length=120)
+    assignee: str | None = Field(default=None, max_length=120)
     severity: str | None = None
 
 
@@ -1055,10 +1088,15 @@ def api_incident_patch(iid: int, body: IncidentPatch, db: Session = Depends(get_
         if body.status not in ("open", "contained", "resolved"):
             raise HTTPException(422, "status must be open, contained, or resolved")
         inc.status = body.status
+        if body.status == "resolved":
+            inc.closed_at = time.time()
         changes.append(f"status={body.status}")
     if body.commander is not None:
         inc.commander = body.commander
         changes.append(f"commander={body.commander}")
+    if body.assignee is not None:
+        inc.assignee = body.assignee
+        changes.append(f"assignee={body.assignee}")
     if body.severity is not None:
         if body.severity not in ("critical", "high", "medium", "low"):
             raise HTTPException(422, "unknown severity")
@@ -1066,6 +1104,7 @@ def api_incident_patch(iid: int, body: IncidentPatch, db: Session = Depends(get_
         changes.append(f"severity={body.severity}")
     if not changes:
         raise HTTPException(422, "nothing to update")
+    inc.updated_at = time.time()
     db.add(IncidentEvent(incident_id=iid, kind="decision", detail="Updated: " + ", ".join(changes)))
     db.commit()
     audit(db, role_of(authorization, x_role), "incident_status", f"id={iid} " + " ".join(changes))

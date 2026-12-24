@@ -93,6 +93,22 @@ class SimulatedPlatform(BasePlatform):
             "simulated": True,
         }
 
+    def collect_security_events(self, limit: int = 100,
+                                state: dict | None = None) -> tuple[list, dict]:
+        return [], (state or {})
+
+    def run_yara_scan(self, rules, paths=None, max_files=1000, max_bytes=2_000_000):
+        return {"scanned": 0, "matches": [], "errors": [], "rules": len(rules or []),
+                "paths": paths or [], "truncated": False, "engine": "yara-lite", "simulated": True}
+
+    def list_firewall_rules(self):
+        return {"supported": True, "engine": "simulated", "policy": {"INPUT": "ACCEPT", "OUTPUT": "ACCEPT"},
+                "rules": [], "collected_at": time.time(), "simulated": True}
+
+    def apply_response_action(self, action: str, target: str, params=None):
+        return {"ok": True, "action": action, "target": target, "params": params or {},
+                "simulated": True, "logs": [{"cmd": f"{action} {target}", "rc": 0}]}
+
     def restart_service(self) -> Dict[str, Any]:
         self.restarts += 1
         return {"restarted": True, "mode": "simulated-restart", "restarts": self.restarts}

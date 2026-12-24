@@ -189,10 +189,13 @@ def agent_arch(agent: AVDSAgent) -> str:
 def agent_enabled_modules(agent: AVDSAgent) -> Dict[str, bool]:
     raw = _loads(agent.enabled_modules_json, {}) or {}
     out = {}
-    for mid in av_spec.MODULE_REGISTRY:
-        supported = av_spec.module_supports(av_spec.MODULE_REGISTRY[mid], agent_os(agent),
+    for mid, mod in av_spec.MODULE_REGISTRY.items():
+        supported = av_spec.module_supports(mod, agent_os(agent),
                                             agent_arch(agent), agent.agent_version or "0.0.0")
-        out[mid] = bool(raw.get(mid, False)) and supported
+        # Newly introduced default-enabled modules are available without an
+        # explicit migration of the stored map; approval-gated modules stay off.
+        default = bool(mod.get("default_enabled", False))
+        out[mid] = bool(raw.get(mid, default)) and supported
     return out
 
 
@@ -1067,6 +1070,15 @@ def record_job_result(db: Session, agent: AVDSAgent, job_id: str, body: Dict[str
         except Exception as exc:  # noqa: BLE001
             result["civicshield"] = {"linked": False, "reason": f"assist_error:{type(exc).__name__}"}
             job.result_json = _dumps(result)
+    if job.job_type in ("COLLECT_SECURITY_EVENTS", "YARA_SCAN", "RESPONSE_ACTION", "FIREWALL_LIST"):
+        try:
+            from app.aidr import service as aidr_service
+            aidr_service.handle_job_result(db, agent, job, status, result, error)
+            job.result_json = _dumps(result)
+        except Exception as exc:  # noqa: BLE001 - AiDR hook must not break job ACK
+            add_telemetry(db, agent.id, "aidr", "error",
+                          f"AiDR result handling failed: {type(exc).__name__}",
+                          {"job_id": job.id, "detail": str(exc)[:300]}, commit=False)
     if not (job.job_type == "AGENT_UNINSTALL" and status == "succeeded"):
         add_telemetry(db, agent.id, "job", "info" if status == "succeeded" else "error",
                       f"job {job.job_type} {status}", {"job_id": job.id, "error": job.error}, commit=False)

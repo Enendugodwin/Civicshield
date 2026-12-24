@@ -19,6 +19,7 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
   {
     label: 'Detect & Respond',
     items: [
+      { label: 'AiDR', icon: Siren, to: '/aidr' },
       { label: 'Assessments', icon: Activity, to: '/assessments' },
       { label: 'Findings', icon: ShieldAlert, to: '/findings' },
       { label: 'Attack Paths', icon: Waypoints, to: '/attack-paths' },
