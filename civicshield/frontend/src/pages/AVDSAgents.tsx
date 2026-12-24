@@ -665,8 +665,11 @@ export default function AVDSAgents() {
           </div>
 
           {/* Jobs */}
-          <div className="card grid gap-2">
-            <h3 className="text-[12px] font-semibold text-slate-100">Typed jobs <span className="font-mono text-[10px] text-slate-500">(allowlisted operations only — use Live Terminal for shell commands)</span></h3>
+          <div className="card grid min-w-0 gap-2 content-start">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <h3 className="text-[12px] font-semibold text-slate-100">Typed jobs <span className="font-mono text-[10px] text-slate-500">(allowlisted operations only — use Live Terminal for shell commands)</span></h3>
+              <span className="ml-auto font-mono text-[10px] text-slate-500">{(detail.jobs ?? []).length} recent · scroll table</span>
+            </div>
             <div className="flex flex-wrap items-end gap-2">
               <label className="grid gap-1 text-[11px] text-slate-500">Job type
                 <select className="input sm:max-w-[230px]" value={jobType} onChange={(e) => setJobType(e.target.value)}>
@@ -696,7 +699,7 @@ export default function AVDSAgents() {
                 <span className="text-[10.5px] text-amber-300">Sensitive job: an administrator must approve it before the agent will accept it.</span>
               )}
             </div>
-            <div className="tblwrap overflow-x-auto">
+            <div className="tblwrap tbl-scroll max-h-[340px] min-w-0 overflow-auto">
               <table className="tbl w-full min-w-[780px] text-[11px]">
                 <thead><tr>{['Job', 'Type', 'Status', 'Approval', 'Attempts', 'Result / Error', 'Created', ''].map((h) => <th key={h} className="px-2 py-1.5 text-left text-[10px] uppercase tracking-wide text-slate-500">{h}</th>)}</tr></thead>
                 <tbody>
