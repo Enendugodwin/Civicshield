@@ -76,21 +76,48 @@ def nvd_cache_path() -> Path:
     return default_cache_path().parent / NVD_CACHE_FILENAME
 
 
+_NVD_CACHE: Optional[Dict[str, Any]] = None
+_NVD_CACHE_MTIME: Optional[int] = None
+
+
 def _load_nvd_cache() -> Dict[str, Any]:
+    """Load the NVD cache once and reuse it until the file changes.
+
+    Detection calls snapshot() for every emitted finding; without memoizing,
+    an endpoint with dozens of findings re-parsed the whole cache hundreds of
+    times and stalled the request.
+    """
+    global _NVD_CACHE, _NVD_CACHE_MTIME
+    path = nvd_cache_path()
     try:
-        with nvd_cache_path().open("r", encoding="utf-8") as fh:
+        mtime = path.stat().st_mtime_ns
+    except OSError:
+        _NVD_CACHE, _NVD_CACHE_MTIME = {}, None
+        return _NVD_CACHE  # type: ignore[return-value]
+    if _NVD_CACHE is not None and _NVD_CACHE_MTIME == mtime:
+        return _NVD_CACHE
+    try:
+        with path.open("r", encoding="utf-8") as fh:
             data = json.load(fh)
-            return data if isinstance(data, dict) else {}
+            _NVD_CACHE = data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
-        return {}
+        _NVD_CACHE = {}
+    _NVD_CACHE_MTIME = mtime
+    return _NVD_CACHE  # type: ignore[return-value]
 
 
 def _save_nvd_cache(cache: Dict[str, Any]) -> None:
+    global _NVD_CACHE, _NVD_CACHE_MTIME
+    _NVD_CACHE = cache
     try:
         path = nvd_cache_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as fh:
             json.dump(cache, fh)
+        try:
+            _NVD_CACHE_MTIME = path.stat().st_mtime_ns
+        except OSError:
+            _NVD_CACHE_MTIME = None
     except OSError:
         pass
 
@@ -309,6 +336,7 @@ class VulnMatch:
 
     def as_finding(self, asset_id: str) -> baseline_guard.Finding:
         a = self.advisory
+        snap = snapshot()["snapshot"]
         detail = (
             f"{a.title}. Declared software {self.package} {self.version} falls within "
             f"the affected range ({a.affected}); fixed in {a.fixed}."
@@ -316,11 +344,11 @@ class VulnMatch:
         evidence = (
             f"software:{self.package}@{self.version};"
             f"advisory:{self.source or a.source};"
-            f"snapshot:{snapshot()['snapshot']}"
+            f"snapshot:{snap}"
         )
         return baseline_guard.Finding(
             rule_id=a.id,
-            rule_version=f"advisory-{snapshot()['snapshot']}",
+            rule_version=f"advisory-{snap}",
             rule_name=a.title,
             category="vulnerability",
             severity=a.severity,
