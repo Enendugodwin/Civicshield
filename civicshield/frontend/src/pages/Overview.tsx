@@ -206,9 +206,9 @@ export default function Overview() {
             <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
               {exposureMetrics.map((m) => (
                 <Link key={m.label} to={m.to}
-                  className="group min-w-0 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-3 transition-colors hover:border-white/[0.14] hover:bg-white/[0.04]">
+                  className="group min-w-0 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-3 transition-colors hover:border-white/[0.14] hover:bg-white/[0.04]">
                   <div className="text-[9.5px] font-semibold uppercase leading-tight tracking-[0.08em] text-slate-500">{m.label}</div>
-                  <div className="xdr-metric-value mt-1.5 text-[clamp(1.45rem,2.2vw,1.9rem)] font-semibold leading-none" style={{ color: m.tone }}>
+                  <div className="xdr-metric-value mt-1.5 whitespace-nowrap text-[clamp(1.2rem,1.75vw,1.7rem)] font-semibold leading-none" style={{ color: m.tone }}>
                     {m.value.toLocaleString()}
                   </div>
                   <div className="mt-1.5 text-[10px] text-slate-400">{m.sub}</div>
