@@ -334,9 +334,6 @@ export default function AVDSAgents() {
             <button className="btn" onClick={() => setShowEnroll((v) => !v)} aria-expanded={showEnroll}>
               <KeyRound size={14} aria-hidden="true" /> {showEnroll ? 'Close' : 'Enroll new agent'}
             </button>
-            {!issued?.token && (
-              <span className="w-full text-right text-[10.5px] text-amber-300">Generate an enrollment token to enable a preconfigured installer download.</span>
-            )}
           </div>
         </div>
         {showEnroll && (
@@ -383,9 +380,6 @@ export default function AVDSAgents() {
       <div className="card grid gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-[13px]">Enrolled agents</h2>
-          <span className="ml-auto text-[10.5px] text-slate-500">
-            min supported v{overview?.min_supported_agent_version ?? '1.0.0'} · offline after {overview?.offline_after_seconds ?? 90}s · policy TTL {overview?.policy_ttl_seconds ?? 86400}s
-          </span>
         </div>
         {agents.length === 0 ? (
           <div className="text-[12px] text-slate-500">No agents enrolled yet. Generate a token above and run the agent on a host (or the simulated agent).</div>
