@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Wrench } from 'lucide-react';
 import { api } from '../api';
@@ -20,6 +20,7 @@ export default function Remediation() {
   const [owner, setOwner] = useState('');
   const [due, setDue] = useState('');
   const [taskNote, setTaskNote] = useState('');
+  const autoRef = useRef('');
 
   useEffect(() => {
     Promise.all([
@@ -29,7 +30,23 @@ export default function Remediation() {
       const list = (f.items ?? f ?? []).filter((x: any) => OPEN.has(String(x.workflow ?? 'open')));
       setFindings(list);
       setAssets(a.items ?? a ?? []);
-      setFid((cur) => cur || String(list[0]?.id ?? ''));
+      const raw = (params.get('finding') ?? '').trim();
+      let initial = '';
+      if (raw) {
+        const byScore = (x: any, y: any) => Number(y.score ?? 0) - Number(x.score ?? 0);
+        const exact = list.find((x: any) => String(x.id) === raw);
+        const byRule = list.filter((x: any) => String(x.rule_id ?? '').toLowerCase() === raw.toLowerCase()).sort(byScore);
+        const loose = list.filter((x: any) => raw.length >= 4 && String(x.rule_id ?? '').toLowerCase().includes(raw.toLowerCase())).sort(byScore);
+        const match = exact || byRule[0] || loose[0];
+        if (match) {
+          initial = String(match.id);
+          autoRef.current = initial;
+        } else {
+          setErr(`No open finding matches '${raw}'. Select an open finding from the list.`);
+        }
+      }
+      if (!initial) initial = String(list[0]?.id ?? '');
+      setFid(initial);
     }).finally(() => setLoading(false));
   }, []);
 
@@ -39,19 +56,31 @@ export default function Remediation() {
   };
   const selected = useMemo(() => findings.find((f) => String(f.id) === String(fid)), [findings, fid]);
 
-  const propose = async () => {
+  const propose = async (targetFid?: string) => {
+    const id = String(targetFid ?? fid ?? '').trim();
+    const chosen = findings.find((x: any) => String(x.id) === id);
+    if (!id || !chosen) { setErr('Select an open finding first.'); return; }
     setErr(''); setPlan(null); setBusy(true);
     try {
-      const f = await api.get(`/api/findings/${fid}`);
+      let f: any = chosen;
+      try { f = await api.get(`/api/findings/${id}`); } catch { f = chosen; }
       const p = await api.post('/api/remediation/propose', {
-        finding_id: String(f.id ?? fid), rule_id: f.rule_id ?? 'UNKNOWN',
+        finding_id: String(f.id ?? id), rule_id: f.rule_id ?? 'UNKNOWN',
         title: f.rule_id ?? '', severity: f.severity ?? 'unknown',
-        asset_id: String(f.asset_id ?? ''), evidence: f.detail ? [f.detail] : [],
+        asset_id: String(f.asset_id ?? f.asset_id ?? chosen.asset_id ?? ''),
+        evidence: (f.detail || chosen.detail) ? [f.detail || chosen.detail] : [],
       });
       setPlan(p);
       setAudit([]);
     } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(false); }
   };
+  useEffect(() => {
+    if (loading) return;
+    const target = autoRef.current;
+    if (!target) return;
+    autoRef.current = '';
+    void propose(target);
+  }, [loading]); // eslint-disable-line react-hooks/exhaustive-deps
   const applyFix = async () => {
     if (!plan?.id) return;
     setErr(''); setBusy(true);
@@ -87,7 +116,6 @@ export default function Remediation() {
       setAudit(a.events ?? a ?? []);
     } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(false); }
   };
-  useEffect(() => { if (params.get('finding')) propose(); }, []);
 
   const payload = plan?.payload ?? {};
   return (
@@ -98,7 +126,7 @@ export default function Remediation() {
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
           <label className="grid w-full min-w-0 grid-cols-1 flex-1 gap-1 text-[11px] text-slate-500">
             Finding to remediate
-            <select className="input w-full min-w-0 max-w-full truncate" value={fid} onChange={(e) => { setFid(e.target.value); setPlan(null); setAudit([]); }}
+            <select className="input w-full min-w-0 max-w-full truncate" value={fid} onChange={(e) => { setFid(e.target.value); setPlan(null); setAudit([]); setErr(''); }}
               disabled={loading || findings.length === 0}>
               {findings.length === 0 && <option value="">No open findings</option>}
               {findings.map((f) => (
@@ -108,7 +136,7 @@ export default function Remediation() {
               ))}
             </select>
           </label>
-          <button className="btn w-full shrink-0 sm:w-auto" onClick={propose} disabled={!fid || busy}>
+          <button className="btn w-full shrink-0 sm:w-auto" onClick={() => propose()} disabled={!fid || busy}>
             <Wrench size={14} aria-hidden="true" /> {busy ? 'Working…' : 'Generate plan'}
           </button>
         </div>
