@@ -52,6 +52,36 @@ function hostLabel(host: any) {
   return host?.hostname || host?.agent_name || host?.agent_id || 'host';
 }
 
+/** Normalize Linux iptables / Windows netsh observed rules for the NGFW policy table. */
+function observedFirewallRow(r: any, idx: number) {
+  const raw = String(r.rule || '');
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  const opt = (flag: string) => {
+    const i = tokens.indexOf(flag);
+    return i >= 0 ? (tokens[i + 1] || '') : '';
+  };
+  const chain = String(r.chain || '');
+  const winAction = String(r.action || '').toLowerCase();
+  const rawAction = opt('-j').toLowerCase();
+  let action = winAction || (rawAction === 'accept' ? 'allow' : (rawAction === 'drop' || rawAction === 'reject') ? 'block' : rawAction) || '—';
+  if (action === 'accept') action = 'allow';
+  if (action === 'drop' || action === 'reject') action = 'block';
+  let direction = String(r.direction || '').toLowerCase();
+  if (!direction) {
+    if (chain === 'OUTPUT' || chain.includes('OUT') || chain === 'PREROUTING' || chain === 'POSTROUTING') direction = 'outbound';
+    else if (chain === 'INPUT' || chain.includes('IN') || chain === 'FORWARD') direction = 'inbound';
+    else direction = chain || '—';
+  }
+  const protocol = String(r.protocol || opt('-p') || 'any').toLowerCase();
+  const port = String(r.port || opt('--dport') || '');
+  const remote = String(r.remote || opt('-s') || opt('-d') || 'any');
+  const name = String(r.name || chain || `rule-${idx + 1}`);
+  return {
+    name, direction, action, protocol, port, remote, raw,
+    family: String(r.family || ''), chain, managed: !!r.managed,
+  };
+}
+
 export default function AiDR() {
   const [tab, setTab] = useState<Tab>(() => {
     const t = new URLSearchParams(window.location.search).get('tab') as Tab | null;
@@ -102,9 +132,12 @@ export default function AiDR() {
   const [scanForm, setScanForm] = useState({ agent_id: '', paths: '', max_files: '1000' });
   const [detectionsLoading, setDetectionsLoading] = useState(false);
 
-  // Firewall state
+  // Firewall state (Palo Alto NGFW-style policy console)
   const [firewall, setFirewall] = useState<any>(null);
   const [fwAgent, setFwAgent] = useState('');
+  const [fwPane, setFwPane] = useState<'policy' | 'observed' | 'defaults'>('policy');
+  const [fwAddOpen, setFwAddOpen] = useState(false);
+  const [fwChecked, setFwChecked] = useState<string[]>([]);
   const [fwFilter, setFwFilter] = useState('');
   const [fwVisible, setFwVisible] = useState(80);
   const [fwForm, setFwForm] = useState({
@@ -380,7 +413,26 @@ export default function AiDR() {
       reason: fwForm.reason.trim() || `Host firewall ${fwForm.action} rule`,
     });
     setFwForm({ name: '', action: 'block', direction: 'inbound', protocol: 'any', port: '', remote: 'any', reason: '' });
-    setNotice(`Firewall rule action #${row.id} created and pending approval. Approve it below to apply on ${hostLabel(host)}.`);
+    setNotice(`Firewall rule action #${row.id} created and pending approval. Approve it in the policy table to apply on ${hostLabel(host)}.`);
+    await Promise.all([loadFirewall(), loadActions(), loadOverview()]);
+    return row;
+  });
+
+  const removeSelectedFirewallRules = (host: any) => act('fwrm-selected', async () => {
+    const names = fwChecked.filter((n) => (host?.managed_rules ?? []).some((r: any) => r.name === n));
+    if (!names.length) return;
+    let created = 0;
+    for (const name of names) {
+      try {
+        await api.post('/api/aidr/firewall/rules/remove', {
+          agent_id: host.agent_id, asset_id: host.asset_id || '', name,
+          reason: `Remove managed rule ${name}`,
+        });
+        created += 1;
+      } catch (e: any) { setErr(String(e?.message ?? e)); }
+    }
+    setFwChecked([]);
+    setNotice(`${created} removal action${created === 1 ? '' : 's'} pending approval. Approve them in the policy table to apply.`);
     await Promise.all([loadFirewall(), loadActions(), loadOverview()]);
   });
 
@@ -410,6 +462,34 @@ export default function AiDR() {
     const q = fwFilter.trim().toLowerCase();
     return fwRules.filter((r) => !q || JSON.stringify(r).toLowerCase().includes(q));
   }, [fwRules, fwFilter]);
+  const observedRows = useMemo(() => filteredFwRules.map((r: any, i: number) => ({ ...observedFirewallRow(r, i), idx: i })), [filteredFwRules]);
+  const policyRows = useMemo(() => {
+    if (!selectedHost) return [] as any[];
+    const rows: any[] = [];
+    for (const a of (selectedHost.pending_actions ?? [])) {
+      const p = a.params ?? {};
+      const at = String(a.action_type || '');
+      const desired = at === 'firewall_allow' ? 'allow' : at === 'firewall_block' ? 'block' : at === 'block_ip' ? 'block' : at === 'unblock_ip' ? 'allow' : at === 'firewall_remove' ? 'remove' : at.replace('firewall_', '');
+      rows.push({
+        key: `pending-${a.id}`, kind: 'pending', actionId: a.id, name: a.target || '—',
+        desired, action: at === 'firewall_remove' ? 'remove' : desired,
+        direction: p.direction || (at === 'block_ip' || at === 'unblock_ip' ? 'both' : '—'),
+        protocol: p.protocol || 'any', port: p.port || '', remote: p.remote || (at === 'block_ip' || at === 'unblock_ip' ? a.target : 'any'),
+        status: a.status, mode: a.mode, reason: a.reason, error: a.error,
+        created_at: a.created_at, completed_at: a.completed_at || 0, actionType: at,
+      });
+    }
+    for (const r of (selectedHost.managed_rules ?? [])) {
+      rows.push({
+        key: `managed-${r.name}`, kind: 'managed', name: r.name, action: r.action, desired: r.action,
+        direction: r.direction || '—', protocol: r.protocol || 'any', port: r.port || '', remote: r.remote || 'any',
+        status: 'applied', mode: 'managed', actionId: r.action_id, created_at: r.created_at,
+        completed_at: r.completed_at || 0, reason: '', error: '',
+      });
+    }
+    const q = fwFilter.trim().toLowerCase();
+    return rows.filter((r) => !q || JSON.stringify(r).toLowerCase().includes(q));
+  }, [selectedHost, fwFilter]);
   const activeBlocks = actions.filter((a) => a.action_type === 'block_ip' && a.status === 'succeeded' && !actions.some((x) => x.revert_of === a.id && x.status === 'succeeded'));
 
   const kc = overview?.counts ?? {};
@@ -1141,184 +1221,375 @@ export default function AiDR() {
 
       {/* ------------------------------------------------------------- FIREWALL */}
       {tab === 'firewall' && (
-        <div className="grid min-w-0 gap-3">
-          <div className="grid min-w-0 gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {!firewall?.hosts?.length && <Empty msg="No AVDS agents available for host firewall control." />}
-              {(firewall?.hosts ?? []).map((h: any) => (
-                <button key={h.agent_id} type="button" onClick={() => setFwAgent(h.agent_id)}
-                  className={`grid min-w-[220px] flex-1 gap-1 rounded-lg border p-2.5 text-left transition-colors sm:flex-none ${fwAgent === h.agent_id ? 'border-accent/60 bg-accent/[0.06]' : 'border-line/60 bg-white/[0.015] hover:border-line'}`}>
-                  <div className="flex items-center gap-1.5">
-                    <span className="min-w-0 truncate text-[12.5px] font-semibold text-slate-100">{h.hostname || h.agent_name}</span>
-                    <Pill text={h.online ? 'online' : 'offline'} />
+        <div className="grid min-w-0 gap-2">
+          {!firewall?.hosts?.length ? <Empty msg="No AVDS agents available for host firewall control." /> : (
+            <div className="card !p-0 overflow-hidden">
+              {/* Palo Alto NGFW-style device header */}
+              <div className="flex flex-wrap items-center gap-2 border-b border-line/70 bg-black/25 px-3 py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-md border border-orange-400/30 bg-orange-400/10 text-orange-300" aria-hidden="true">
+                    <Flame size={16} />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[9.5px] uppercase tracking-[0.14em] text-slate-500">Device › Host Firewall</div>
+                    <div className="truncate text-[13.5px] font-semibold text-slate-100">Security Policy</div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
-                    <span className="uppercase">{h.os}</span>
-                    <span>· {h.snapshot?.engine || 'no snapshot'}</span>
-                    <span>· {h.snapshot?.rule_count ?? 0} rules</span>
-                    <span>· {h.snapshot?.collected_at ? ago(h.snapshot.collected_at) : 'never synced'}</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    <span className={`badge border text-[10px] ${h.firewall_module_enabled ? 'border-emerald-400/30 text-emerald-200' : 'border-red-400/30 text-red-300'}`}>firewall {h.firewall_module_enabled ? 'on' : 'off'}</span>
-                    <span className={`badge border text-[10px] ${h.response_module_enabled ? 'border-emerald-400/30 text-emerald-200' : 'border-amber-400/30 text-amber-200'}`}>response {h.response_module_enabled ? 'on' : 'off'}</span>
-                  </div>
-                </button>
-              ))}
-            </div>
-            {selectedHost && (
-              <div className="card flex flex-wrap items-center gap-2">
-                <span className="text-[12.5px] text-slate-300">Managing <span className="font-semibold text-slate-100">{hostLabel(selectedHost)}</span></span>
-                {selectedHost.asset_name && <span className="text-[11px] text-slate-500">asset: {selectedHost.asset_name}</span>}
-                <button className="btn-sec" onClick={() => refreshFirewall(selectedHost.agent_id)} disabled={busy === `fwref-${selectedHost.agent_id}` || !selectedHost.firewall_module_enabled}>
-                  <RefreshCw size={13} aria-hidden="true" /> Refresh host rules
-                </button>
-                {!selectedHost.response_module_enabled && (
-                  <span className="text-[11.5px] text-amber-300">Enable the <span className="font-mono">aidr.response</span> module for this agent in AVDS Agents before approving firewall changes.</span>
-                )}
-                {selectedHost.snapshot?.error && <span className="text-[11.5px] text-red-300">Snapshot error: {selectedHost.snapshot.error}</span>}
-                {selectedHost.snapshot?.collected_at && <span className="ml-auto text-[11px] text-slate-500">snapshot {fmt(selectedHost.snapshot.collected_at)}</span>}
+                </div>
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-1.5 text-[9.5px] uppercase tracking-[0.1em] text-slate-500">
+                    Managed Host
+                    <select
+                      className="input !min-h-[30px] !w-auto max-w-[230px] !rounded-md !py-1 font-mono text-[11.5px]"
+                      value={fwAgent}
+                      onChange={(e) => { setFwAgent(e.target.value); setFwChecked([]); setFwAddOpen(false); setFwFilter(''); }}
+                      aria-label="Managed host"
+                    >
+                      {(firewall?.hosts ?? []).map((h: any) => (
+                        <option key={h.agent_id} value={h.agent_id}>{h.hostname || h.agent_name} — {h.os} ({h.online ? 'online' : 'offline'})</option>
+                      ))}
+                    </select>
+                  </label>
+                  {selectedHost && (
+                    <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium ${selectedHost.online ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200' : 'border-slate-500/40 bg-slate-500/10 text-slate-400'}`}>
+                      <Wifi size={11} aria-hidden="true" /> {selectedHost.online ? 'Connected' : 'Offline'}
+                    </span>
+                  )}
+                </div>
               </div>
-            )}
-          </div>
 
-          {selectedHost && (
-            <>
-              <div className="grid min-w-0 gap-3 xl:grid-cols-2">
-                <div className="card grid min-w-0 gap-2">
-                  <h3 className="text-[13px] font-semibold text-slate-100">Add managed host firewall rule (ingress / egress)</h3>
-                  <div className="grid gap-1.5 sm:grid-cols-2">
-                    <label className="grid gap-1 text-[11px] text-slate-500">Rule name
-                      <input className="input min-w-0" placeholder="e.g. block-ssh-badnet" value={fwForm.name} onChange={(e) => setFwForm({ ...fwForm, name: e.target.value })} aria-label="Firewall rule name" />
+              {selectedHost && (
+                <div className="flex flex-wrap items-center gap-2 border-b border-line/50 bg-white/[0.02] px-3 py-1.5 text-[10.5px] text-slate-400">
+                  <span className="text-slate-500">Host:</span>
+                  <span className="font-mono text-slate-200">{hostLabel(selectedHost)}</span>
+                  {selectedHost.asset_name && <span>· asset {selectedHost.asset_name}</span>}
+                  <span>· engine <span className="font-mono">{selectedHost.snapshot?.engine || 'not synced'}</span></span>
+                  <span>· {selectedHost.snapshot?.rule_count ?? 0} observed rules</span>
+                  <span>· snapshot {selectedHost.snapshot?.collected_at ? ago(selectedHost.snapshot.collected_at) : 'never'}</span>
+                  <span className={`ml-auto inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${selectedHost.firewall_module_enabled ? 'border-emerald-400/25 text-emerald-200' : 'border-red-400/30 text-red-300'}`}>
+                    aidr.firewall {selectedHost.firewall_module_enabled ? 'enabled' : 'disabled'}
+                  </span>
+                  <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${selectedHost.response_module_enabled ? 'border-emerald-400/25 text-emerald-200' : 'border-amber-400/30 text-amber-200'}`}>
+                    aidr.response {selectedHost.response_module_enabled ? 'enabled' : 'disabled'}
+                  </span>
+                </div>
+              )}
+
+              {/* Policy tabs */}
+              <div className="flex flex-wrap items-center gap-0 border-b border-line/70 px-3" role="tablist" aria-label="Firewall views">
+                {([
+                  { id: 'policy', label: `Security Policy (${selectedHost ? (selectedHost.managed_rules?.length ?? 0) + (selectedHost.pending_actions?.length ?? 0) : 0})` },
+                  { id: 'observed', label: `Observed Rules (${selectedHost?.snapshot?.rule_count ?? 0})` },
+                  { id: 'defaults', label: 'Default Policy' },
+                ] as { id: 'policy' | 'observed' | 'defaults'; label: string }[]).map((p) => (
+                  <button key={p.id} type="button" role="tab" aria-selected={fwPane === p.id}
+                    onClick={() => { setFwPane(p.id); setFwFilter(''); setFwChecked([]); }}
+                    className={`-mb-px border-b-2 px-3 py-2 text-[11.5px] transition-colors ${fwPane === p.id ? 'border-accent-soft font-semibold text-white' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              {selectedHost && !selectedHost.response_module_enabled && (
+                <div className="flex items-start gap-2 border-b border-amber-400/20 bg-amber-400/[0.05] px-3 py-1.5 text-[11px] text-amber-200">
+                  <ShieldAlert size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 break-words">The <span className="font-mono">aidr.response</span> module is disabled for this host. Enable it in AVDS Agents before approving policy changes.</span>
+                </div>
+              )}
+
+              {/* Toolbar */}
+              <div className="flex flex-wrap items-center gap-1.5 border-b border-line/50 bg-white/[0.02] px-3 py-2">
+                <button type="button" className="btn !min-h-[30px] !rounded-md !px-2.5 !py-1 text-[11.5px]" onClick={() => setFwAddOpen((v) => !v)} disabled={!selectedHost || fwPane !== 'policy'}>
+                  <Plus size={12} aria-hidden="true" /> Add Rule
+                </button>
+                {fwPane === 'policy' && (
+                  <button type="button" className="btn-sec !min-h-[30px] !rounded-md !px-2.5 !py-1 text-[11.5px]" disabled={!fwChecked.length || !!busy || !selectedHost}
+                    onClick={() => selectedHost && removeSelectedFirewallRules(selectedHost)}>
+                    <Trash2 size={12} aria-hidden="true" /> Delete Selected{fwChecked.length ? ` (${fwChecked.length})` : ''}
+                  </button>
+                )}
+                <div className="relative min-w-0 flex-1 basis-[170px] sm:max-w-[340px]">
+                  <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden="true" />
+                  <input
+                    className="input !min-h-[30px] w-full !rounded-md !py-1 pl-7 text-[11.5px]"
+                    placeholder={fwPane === 'policy' ? 'Search security policy…' : fwPane === 'observed' ? 'Search observed rules…' : 'Search default policy…'}
+                    value={fwFilter}
+                    onChange={(e) => { setFwFilter(e.target.value); setFwVisible(80); }}
+                    aria-label="Filter firewall table"
+                  />
+                </div>
+                <span className="ml-auto flex items-center gap-1.5">
+                  {selectedHost?.snapshot?.error && <span className="text-[10.5px] text-red-300">Snapshot error: {selectedHost.snapshot.error}</span>}
+                  <button type="button" className="btn-sec !min-h-[30px] !rounded-md !px-2.5 !py-1 text-[11.5px]"
+                    onClick={() => selectedHost && refreshFirewall(selectedHost.agent_id)}
+                    disabled={!selectedHost || busy === `fwref-${selectedHost.agent_id}` || !selectedHost.firewall_module_enabled}>
+                    <RefreshCw size={12} aria-hidden="true" className={busy === `fwref-${selectedHost?.agent_id}` ? 'animate-spin' : ''} /> Refresh
+                  </button>
+                </span>
+              </div>
+
+              {selectedHost && fwAddOpen && fwPane === 'policy' && (
+                <div className="border-b border-orange-400/25 bg-orange-400/[0.025] px-3 py-2.5">
+                  <div className="mb-2 flex items-center gap-2">
+                    <Plus size={13} className="text-orange-300" aria-hidden="true" />
+                    <span className="text-[11.5px] font-semibold uppercase tracking-[0.08em] text-slate-200">Security Policy Rule</span>
+                    <span className="text-[10.5px] text-slate-500">Applied as a managed {fwForm.direction === 'inbound' ? 'ingress' : 'egress'} {fwForm.action} rule on {hostLabel(selectedHost)}</span>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                    <label className="grid gap-1 text-[10px] uppercase tracking-wide text-slate-500">Rule Name
+                      <input className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" placeholder="e.g. block-ssh-badnet" value={fwForm.name} onChange={(e) => setFwForm({ ...fwForm, name: e.target.value })} aria-label="Firewall rule name" />
                     </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500">Action
-                      <select className="input min-w-0" value={fwForm.action} onChange={(e) => setFwForm({ ...fwForm, action: e.target.value })} aria-label="Firewall rule action">
+                    <label className="grid gap-1 text-[10px] uppercase tracking-wide text-slate-500">Action
+                      <select className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" value={fwForm.action} onChange={(e) => setFwForm({ ...fwForm, action: e.target.value })} aria-label="Firewall rule action">
                         <option value="block">Block</option>
                         <option value="allow">Allow</option>
                       </select>
                     </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500">Direction
-                      <select className="input min-w-0" value={fwForm.direction} onChange={(e) => setFwForm({ ...fwForm, direction: e.target.value })} aria-label="Firewall rule direction">
+                    <label className="grid gap-1 text-[10px] uppercase tracking-wide text-slate-500">Zone / Direction
+                      <select className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" value={fwForm.direction} onChange={(e) => setFwForm({ ...fwForm, direction: e.target.value })} aria-label="Firewall rule direction">
                         <option value="inbound">Inbound (ingress)</option>
                         <option value="outbound">Outbound (egress)</option>
                       </select>
                     </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500">Protocol
-                      <select className="input min-w-0" value={fwForm.protocol} onChange={(e) => setFwForm({ ...fwForm, protocol: e.target.value, port: e.target.value === 'tcp' || e.target.value === 'udp' ? fwForm.port : '' })} aria-label="Firewall rule protocol">
+                    <label className="grid gap-1 text-[10px] uppercase tracking-wide text-slate-500">Application / Protocol
+                      <select className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" value={fwForm.protocol} onChange={(e) => setFwForm({ ...fwForm, protocol: e.target.value, port: e.target.value === 'tcp' || e.target.value === 'udp' ? fwForm.port : '' })} aria-label="Firewall rule protocol">
                         <option value="any">Any</option>
                         <option value="tcp">TCP</option>
                         <option value="udp">UDP</option>
                         <option value="icmp">ICMP</option>
                       </select>
                     </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500">Port (optional, N or N:M for TCP/UDP)
-                      <input className="input min-w-0" placeholder="e.g. 22 or 8000:8100" value={fwForm.port} disabled={fwForm.protocol !== 'tcp' && fwForm.protocol !== 'udp'} onChange={(e) => setFwForm({ ...fwForm, port: e.target.value })} aria-label="Firewall rule port" />
+                    <label className="grid gap-1 text-[10px] uppercase tracking-wide text-slate-500">Destination Port
+                      <input className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" placeholder="any · e.g. 22 or 8000:8100" value={fwForm.port} disabled={fwForm.protocol !== 'tcp' && fwForm.protocol !== 'udp'} onChange={(e) => setFwForm({ ...fwForm, port: e.target.value })} aria-label="Firewall rule port" />
                     </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500">Remote (IP/CIDR or any)
-                      <input className="input min-w-0" placeholder="any or 203.0.113.0/24" value={fwForm.remote} onChange={(e) => setFwForm({ ...fwForm, remote: e.target.value })} aria-label="Firewall rule remote CIDR" />
+                    <label className="grid gap-1 text-[10px] uppercase tracking-wide text-slate-500">Source / Destination Address
+                      <input className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" placeholder="any or 203.0.113.0/24" value={fwForm.remote} onChange={(e) => setFwForm({ ...fwForm, remote: e.target.value })} aria-label="Firewall rule remote CIDR" />
                     </label>
-                    <label className="grid gap-1 text-[11px] text-slate-500 sm:col-span-2">Reason
-                      <input className="input min-w-0" placeholder="Why this rule is needed" value={fwForm.reason} onChange={(e) => setFwForm({ ...fwForm, reason: e.target.value })} aria-label="Firewall rule reason" />
+                    <label className="grid gap-1 text-[10px] uppercase tracking-wide text-slate-500 sm:col-span-2">Description
+                      <input className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" placeholder="Why this rule is needed" value={fwForm.reason} onChange={(e) => setFwForm({ ...fwForm, reason: e.target.value })} aria-label="Firewall rule reason" />
                     </label>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button className="btn" onClick={addFirewallRule} disabled={fwForm.name.trim().length < 2 || busy === 'fwadd'}><Plus size={13} aria-hidden="true" /> Create rule (pending approval)</button>
-                    <span className="text-[11px] text-slate-500">Rules apply as a managed chain/prefix on the host and can be removed later.</span>
+                  <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
+                    <span className="mr-auto text-[10.5px] text-slate-500">New rules enter as <span className="text-amber-200">Pending Approval</span>; approve them in the Security Policy table to apply on the host.</span>
+                    <button type="button" className="btn-sec !min-h-[30px] !px-3 !py-1 text-[11.5px]" onClick={() => setFwAddOpen(false)}>Cancel</button>
+                    <button type="button" className="btn !min-h-[30px] !px-3 !py-1 text-[11.5px]" disabled={fwForm.name.trim().length < 2 || busy === 'fwadd'}
+                      onClick={async () => { const row = await addFirewallRule(); if (row) setFwAddOpen(false); }}>
+                      <Check size={12} aria-hidden="true" /> {busy === 'fwadd' ? 'Submitting…' : 'OK'}
+                    </button>
                   </div>
                 </div>
+              )}
 
-                <div className="card grid min-w-0 content-start gap-2">
-                  <h3 className="text-[13px] font-semibold text-slate-100">Host default policy</h3>
-                  {Object.keys(selectedHost.snapshot?.policy ?? {}).length === 0 ? (
-                    <div className="text-[12px] text-slate-500">No policy snapshot yet. Click “Refresh host rules”.</div>
-                  ) : (
-                    <div className="grid gap-1">
-                      {Object.entries(selectedHost.snapshot.policy).map(([k, v]: any) => (
-                        <div key={k} className="flex min-w-0 items-center gap-2 rounded-md border border-line/50 px-2 py-1.5 text-[11.5px]">
-                          <span className="min-w-0 flex-1 break-all font-mono text-slate-300">{k}</span>
-                          {typeof v === 'object' ? (
-                            <span className="flex flex-wrap gap-1 font-mono text-[10.5px] text-slate-400">
-                              {Object.entries(v).map(([kk, vv]) => <span key={kk} className="badge border border-line/50">{kk}={String(vv)}</span>)}
-                            </span>
-                          ) : <Pill text={String(v)} />}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <div className="text-[11px] text-slate-500">Control plane traffic to the CivicShield server is always allowed during host isolation.</div>
-                  {(selectedHost.pending_actions ?? []).length > 0 && (
-                    <div className="grid gap-1.5 border-t border-line/60 pt-2">
-                      <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Pending firewall actions on this host</div>
-                      {selectedHost.pending_actions.map((a: any) => (
-                        <div key={a.id} className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-amber-400/30 bg-amber-400/[0.05] px-2 py-1.5 text-[11.5px]">
-                          <span className="font-mono text-slate-500">#{a.id}</span>
-                          <Pill text={a.action_type} />
-                          <span className="min-w-0 flex-1 break-all font-mono text-slate-200">{a.target}</span>
-                          <Pill text={a.status} />
-                          <button className="btn !min-h-[28px] !px-2 !py-1 text-[11px]" disabled={!!busy} onClick={() => actionOp(a.id, 'approve')}>Approve</button>
-                          <button className="btn-sec !min-h-[28px] !px-2 !py-1 text-[11px]" disabled={!!busy} onClick={() => actionOp(a.id, 'reject')}>Reject</button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="card grid min-w-0 gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-[13px] font-semibold text-slate-100">Managed rules ({(selectedHost.managed_rules ?? []).length})</h3>
-                  <span className="text-[11px] text-slate-500">Applied by CivicShield AiDR</span>
-                </div>
-                {(selectedHost.managed_rules ?? []).length === 0 ? <div className="text-[12px] text-slate-500">No managed rules applied on this host.</div> : (
-                  <div className="grid gap-1.5">
-                    {selectedHost.managed_rules.map((r: any) => (
-                      <div key={r.name} className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-md border border-line/60 px-2.5 py-2 text-[11.5px]">
-                        <span className="min-w-0 break-all font-mono font-medium text-slate-100">{r.name}</span>
-                        <Pill text={r.action} />
-                        <Pill text={r.direction} />
-                        <span className="font-mono text-slate-400">{r.protocol}{r.port ? `:${r.port}` : ''}</span>
-                        <span className="font-mono text-slate-400">remote {r.remote}</span>
-                        <span className="text-[10.5px] text-slate-500">action #{r.action_id} · {ago(r.completed_at)}</span>
-                        <button className="btn-sec ml-auto !min-h-[28px] !px-2 !py-1 text-[11px] !text-red-300" disabled={!!busy} onClick={() => removeFirewallRule(selectedHost, r.name)}><Trash2 size={12} aria-hidden="true" /> Remove (approval)</button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="card grid min-w-0 gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-[13px] font-semibold text-slate-100">Observed host firewall rules ({filteredFwRules.length}/{fwRules.length})</h3>
-                  <div className="relative min-w-0 flex-1 basis-[200px]">
-                    <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden="true" />
-                    <input className="input w-full pl-8" placeholder="Filter observed rules (chain, port, action, CIDR…)" value={fwFilter} onChange={(e) => { setFwFilter(e.target.value); setFwVisible(80); }} aria-label="Filter observed firewall rules" />
-                  </div>
-                </div>
-                {!selectedHost.snapshot ? <div className="text-[12px] text-slate-500">No host firewall snapshot yet. Click “Refresh host rules”.</div>
-                  : !selectedHost.snapshot.supported ? <div className="text-[12px] text-slate-500">Host firewall listing not supported: {selectedHost.snapshot.error || 'unavailable'}</div>
-                  : filteredFwRules.length === 0 ? <div className="text-[12px] text-slate-500">No observed rules match.</div> : (
-                    <div className="grid gap-1">
-                      {filteredFwRules.slice(0, fwVisible).map((r: any, idx: number) => (
-                        <div key={idx} className="grid min-w-0 gap-1 rounded-md border border-line/50 px-2.5 py-1.5 text-[11.5px] sm:grid-cols-[auto_1fr] sm:items-center sm:gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {r.managed && <Pill text="managed" />}
-                            {r.direction && <Pill text={String(r.direction).toLowerCase()} />}
-                            {r.action && <Pill text={String(r.action).toLowerCase()} />}
-                            {r.family && <span className="badge border border-line/50 text-[10px] text-slate-400">{r.family}</span>}
-                            {r.chain && <span className="badge border border-line/50 font-mono text-[10px] text-slate-300">{r.chain}</span>}
-                            {r.name && <span className="min-w-0 break-all font-mono text-[11px] text-slate-100">{r.name}</span>}
-                          </div>
-                          <div className="min-w-0 break-words font-mono text-[10.5px] text-slate-400">
-                            {r.rule || `${r.protocol || ''}${r.port ? `:${r.port}` : ''} remote=${r.remote || 'any'}`}
-                          </div>
-                        </div>
-                      ))}
-                      {filteredFwRules.length > fwVisible && (
-                        <button className="btn-sec mx-auto" onClick={() => setFwVisible((n) => n + 120)}>Show more ({filteredFwRules.length - fwVisible} remaining)</button>
+              {selectedHost && fwPane === 'policy' && (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[1020px] border-collapse text-[11.5px]">
+                    <thead>
+                      <tr className="border-b border-line/70 bg-white/[0.03] text-left text-[9.5px] uppercase tracking-[0.09em] text-slate-500">
+                        <th className="w-8 px-2.5 py-2">
+                          <input type="checkbox" aria-label="Select all managed rules"
+                            checked={!!(selectedHost.managed_rules ?? []).length && (selectedHost.managed_rules ?? []).every((r: any) => fwChecked.includes(r.name))}
+                            onChange={(e) => setFwChecked(e.target.checked ? (selectedHost.managed_rules ?? []).map((r: any) => r.name) : [])} />
+                        </th>
+                        <th className="w-10 px-2 py-2">#</th>
+                        <th className="px-2.5 py-2">Name</th>
+                        <th className="px-2.5 py-2">Zone / Direction</th>
+                        <th className="px-2.5 py-2">Source / Destination</th>
+                        <th className="px-2.5 py-2">Service</th>
+                        <th className="px-2.5 py-2">Action</th>
+                        <th className="px-2.5 py-2">Status</th>
+                        <th className="px-2.5 py-2">Last Hit / Applied</th>
+                        <th className="px-2.5 py-2 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {policyRows.length === 0 && (
+                        <tr>
+                          <td colSpan={10} className="px-3 py-6 text-center text-[12px] text-slate-500">
+                            No security policy rules. Click <span className="text-slate-300">Add Rule</span> to control ingress or egress traffic on this host.
+                          </td>
+                        </tr>
                       )}
-                    </div>
+                      {policyRows.map((r: any, idx: number) => {
+                        const actionLabel = r.action === 'allow' ? 'Allow' : r.action === 'block' ? 'Block' : 'Remove';
+                        const actionColor = r.action === 'allow' ? '#22c55e' : r.action === 'block' ? '#f43f5e' : '#f59e0b';
+                        const statusTone = r.status === 'applied' || r.status === 'succeeded' ? '#22c55e'
+                          : r.status === 'pending_approval' ? '#f59e0b'
+                            : r.status === 'queued' ? '#60a5fa'
+                              : r.status === 'failed' || r.status === 'rejected' ? '#ef4444' : '#94a3b8';
+                        const statusLabel = r.status === 'applied' ? 'Applied' : r.status === 'pending_approval' ? 'Pending Approval' : r.status.charAt(0).toUpperCase() + r.status.slice(1);
+                        return (
+                          <tr key={r.key} className={`border-b border-line/30 align-top transition-colors hover:bg-white/[0.035] ${r.status === 'pending_approval' ? 'bg-amber-400/[0.03]' : ''}`}>
+                            <td className="px-2.5 py-2">
+                              {r.kind === 'managed'
+                                ? <input type="checkbox" aria-label={`Select ${r.name}`} checked={fwChecked.includes(r.name)}
+                                    onChange={(e) => setFwChecked(e.target.checked ? [...fwChecked, r.name] : fwChecked.filter((x) => x !== r.name))} />
+                                : <Lock size={11} className="mt-0.5 text-slate-600" aria-hidden="true" />}
+                            </td>
+                            <td className="px-2 py-2 font-mono text-[10.5px] text-slate-500">{idx + 1}</td>
+                            <td className="max-w-[240px] px-2.5 py-2">
+                              <div className="break-all font-medium text-slate-100">{r.name}</div>
+                              {r.reason && <div className="mt-0.5 break-words text-[10.5px] text-slate-500">{r.reason}</div>}
+                              {r.kind === 'pending' && <div className="mt-0.5 font-mono text-[10px] text-amber-200/80">action #{r.actionId} · {r.actionType}</div>}
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <span className="inline-flex items-center gap-1 rounded border border-line/60 bg-white/[0.03] px-1.5 py-0.5 text-[10.5px] text-slate-300">
+                                {r.direction === 'outbound' ? 'egress' : r.direction === 'inbound' ? 'ingress' : r.direction}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-2 font-mono text-[11px] text-slate-300">{r.remote}</td>
+                            <td className="px-2.5 py-2 font-mono text-[11px] text-slate-300">{r.protocol}{r.port ? `/${r.port}` : ''}</td>
+                            <td className="px-2.5 py-2">
+                              <span className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold" style={{ color: actionColor, borderColor: actionColor + '55', background: actionColor + '14' }}>
+                                {r.action === 'allow' ? <Check size={11} aria-hidden="true" /> : r.action === 'block' ? <Ban size={11} aria-hidden="true" /> : <Trash2 size={11} aria-hidden="true" />}
+                                {actionLabel}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-2">
+                              <span className="inline-flex items-center gap-1.5 text-[11px]" style={{ color: statusTone }}>
+                                <span className="h-1.5 w-1.5 rounded-full" style={{ background: statusTone }} aria-hidden="true" />
+                                {statusLabel}
+                              </span>
+                              <div className="mt-0.5 text-[10px] text-slate-500">{r.mode === 'auto' ? 'auto' : r.mode === 'ai' ? 'AI proposed' : r.mode === 'managed' ? 'managed' : r.mode}</div>
+                              {r.error && <div className="mt-0.5 max-w-[140px] break-words text-[10px] text-red-300">{r.error}</div>}
+                            </td>
+                            <td className="whitespace-nowrap px-2.5 py-2 text-[10.5px] text-slate-500">
+                              {r.completed_at ? ago(r.completed_at) : ago(r.created_at)}
+                            </td>
+                            <td className="px-2.5 py-2 text-right">
+                              <span className="inline-flex flex-wrap items-center justify-end gap-1">
+                                {r.kind === 'pending' && r.status === 'pending_approval' && (
+                                  <>
+                                    <button type="button" className="btn !min-h-[26px] !rounded-md !px-2 !py-0.5 text-[10.5px]" disabled={!!busy} onClick={() => actionOp(r.actionId, 'approve')} title="Approve and apply on host"><Check size={11} aria-hidden="true" /> Approve</button>
+                                    <button type="button" className="btn-sec !min-h-[26px] !rounded-md !px-2 !py-0.5 text-[10.5px]" disabled={!!busy} onClick={() => actionOp(r.actionId, 'reject')} title="Reject"><X size={11} aria-hidden="true" /></button>
+                                  </>
+                                )}
+                                {r.kind === 'managed' && (
+                                  <button type="button" className="btn-sec !min-h-[26px] !rounded-md !px-2 !py-0.5 text-[10.5px] !text-red-300" disabled={!!busy} onClick={() => removeFirewallRule(selectedHost, r.name)} title="Create removal action">
+                                    <Trash2 size={11} aria-hidden="true" /> Remove
+                                  </button>
+                                )}
+                                {r.kind === 'pending' && r.status !== 'pending_approval' && <span className="text-[10px] text-slate-500">action #{r.actionId}</span>}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {selectedHost && fwPane === 'observed' && (
+                <div className="overflow-x-auto">
+                  {!selectedHost.snapshot ? (
+                    <div className="px-3 py-6 text-center text-[12px] text-slate-500">No host firewall snapshot yet. Click <span className="text-slate-300">Refresh</span> to pull the host ruleset.</div>
+                  ) : !selectedHost.snapshot.supported ? (
+                    <div className="px-3 py-6 text-center text-[12px] text-slate-500">Host firewall listing is not supported: {selectedHost.snapshot.error || 'unavailable'}</div>
+                  ) : observedRows.length === 0 ? (
+                    <div className="px-3 py-6 text-center text-[12px] text-slate-500">No observed firewall rules match.</div>
+                  ) : (
+                    <>
+                      <table className="w-full min-w-[980px] border-collapse text-[11.5px]">
+                        <thead>
+                          <tr className="border-b border-line/70 bg-white/[0.03] text-left text-[9.5px] uppercase tracking-[0.09em] text-slate-500">
+                            <th className="w-10 px-2.5 py-2">#</th>
+                            <th className="px-2.5 py-2">Name / Chain</th>
+                            <th className="px-2.5 py-2">Zone / Direction</th>
+                            <th className="px-2.5 py-2">Source / Destination</th>
+                            <th className="px-2.5 py-2">Service</th>
+                            <th className="px-2.5 py-2">Action</th>
+                            <th className="px-2.5 py-2">Type</th>
+                            <th className="px-2.5 py-2">Rule Detail</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {observedRows.slice(0, fwVisible).map((r: any) => {
+                            const actionColor = r.action === 'allow' ? '#22c55e' : r.action === 'block' ? '#f43f5e' : '#94a3b8';
+                            return (
+                              <tr key={r.idx} className="border-b border-line/30 align-top hover:bg-white/[0.035]">
+                                <td className="px-2.5 py-2 font-mono text-[10.5px] text-slate-500">{r.idx + 1}</td>
+                                <td className="max-w-[200px] px-2.5 py-2">
+                                  <div className="break-all font-mono text-[11px] text-slate-200">{r.name}</div>
+                                  {r.chain && r.chain !== r.name && <div className="text-[10px] text-slate-500">chain {r.chain}</div>}
+                                </td>
+                                <td className="px-2.5 py-2">
+                                  <span className="inline-flex items-center rounded border border-line/60 bg-white/[0.03] px-1.5 py-0.5 text-[10.5px] text-slate-300">{r.direction}</span>
+                                </td>
+                                <td className="px-2.5 py-2 font-mono text-[11px] text-slate-300">{r.remote}</td>
+                                <td className="px-2.5 py-2 font-mono text-[11px] text-slate-300">{r.protocol}{r.port ? `:${r.port}` : ''}</td>
+                                <td className="px-2.5 py-2">
+                                  <span className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold" style={{ color: actionColor, borderColor: actionColor + '55', background: actionColor + '14' }}>
+                                    {r.action === 'allow' ? <Check size={11} aria-hidden="true" /> : r.action === 'block' ? <Ban size={11} aria-hidden="true" /> : null}
+                                    {r.action === 'allow' ? 'Allow' : r.action === 'block' ? 'Block' : r.action}
+                                  </span>
+                                </td>
+                                <td className="px-2.5 py-2">
+                                  {r.managed
+                                    ? <span className="rounded border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-medium text-accent-soft">AiDR Managed</span>
+                                    : <span className="rounded border border-line/60 bg-white/[0.03] px-1.5 py-0.5 text-[10px] text-slate-400">Host Rule</span>}
+                                  {r.family && <div className="mt-0.5 text-[10px] text-slate-500">{r.family}</div>}
+                                </td>
+                                <td className="max-w-[300px] px-2.5 py-2">
+                                  <span className="block truncate font-mono text-[10.5px] text-slate-400" title={r.raw}>{r.raw || '—'}</span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                      {observedRows.length > fwVisible && (
+                        <div className="flex justify-center border-t border-line/40 px-3 py-2">
+                          <button type="button" className="btn-sec !min-h-[30px] !px-3 !py-1 text-[11px]" onClick={() => setFwVisible((n) => n + 120)}>Show more ({observedRows.length - fwVisible} remaining)</button>
+                        </div>
+                      )}
+                    </>
                   )}
+                </div>
+              )}
+
+              {selectedHost && fwPane === 'defaults' && (
+                <div className="overflow-x-auto">
+                  {Object.keys(selectedHost.snapshot?.policy ?? {}).length === 0 ? (
+                    <div className="px-3 py-6 text-center text-[12px] text-slate-500">No default policy snapshot yet. Click <span className="text-slate-300">Refresh</span> to pull host default policies.</div>
+                  ) : (
+                    <table className="w-full min-w-[680px] border-collapse text-[11.5px]">
+                      <thead>
+                        <tr className="border-b border-line/70 bg-white/[0.03] text-left text-[9.5px] uppercase tracking-[0.09em] text-slate-500">
+                          <th className="px-2.5 py-2">Policy / Profile</th>
+                          <th className="px-2.5 py-2">Enabled</th>
+                          <th className="px-2.5 py-2">Default Inbound</th>
+                          <th className="px-2.5 py-2">Default Outbound</th>
+                          <th className="px-2.5 py-2">Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(selectedHost.snapshot.policy).map(([k, v]: any) => {
+                          const isObj = v && typeof v === 'object';
+                          const inbound = isObj ? String(v.inbound ?? '—') : String(k).toLowerCase().includes('output') ? '—' : String(v ?? '—');
+                          const outbound = isObj ? String(v.outbound ?? '—') : String(k).toLowerCase().includes('output') ? String(v ?? '—') : '—';
+                          const enabled = isObj ? (v.enabled ? 'Yes' : 'No') : 'Active chain';
+                          const policyTone = (val: string) => /accept|allow/i.test(val) ? '#22c55e' : /drop|block|deny/i.test(val) ? '#f43f5e' : '#94a3b8';
+                          return (
+                            <tr key={k} className="border-b border-line/30 hover:bg-white/[0.035]">
+                              <td className="px-2.5 py-2 font-mono text-[11.5px] text-slate-100">{k}</td>
+                              <td className="px-2.5 py-2 text-slate-300">{enabled}</td>
+                              <td className="px-2.5 py-2"><span className="rounded border px-2 py-0.5 text-[10.5px] font-semibold" style={{ color: policyTone(inbound), borderColor: policyTone(inbound) + '55', background: policyTone(inbound) + '14' }}>{inbound}</span></td>
+                              <td className="px-2.5 py-2"><span className="rounded border px-2 py-0.5 text-[10.5px] font-semibold" style={{ color: policyTone(outbound), borderColor: policyTone(outbound) + '55', background: policyTone(outbound) + '14' }}>{outbound}</span></td>
+                              <td className="px-2.5 py-2 text-[10.5px] text-slate-500">{isObj ? 'Host firewall profile default action' : 'Host firewall chain default policy'}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-line/50 bg-black/15 px-3 py-2 text-[10.5px] text-slate-500">
+                <Lock size={11} aria-hidden="true" />
+                <span>Policy changes require operator approval before execution on the host. Control-plane traffic to the CivicShield server is always allowed during isolation.</span>
+                <span className="ml-auto">Observed rules are read from the host firewall; AiDR managed rules are applied as a dedicated chain/prefix.</span>
               </div>
-            </>
+            </div>
           )}
         </div>
       )}

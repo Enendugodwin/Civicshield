@@ -742,7 +742,12 @@ def update_agent_modules(db: Session, agent: AVDSAgent, actor: str,
         raise HTTPException(422, "modules must be a non-empty object")
     current = agent_enabled_modules(agent)
     raw_current = _loads(agent.enabled_modules_json, {}) or {}
-    final = {mid: bool(raw_current.get(mid, False)) for mid in av_spec.MODULE_REGISTRY}
+    final = {}
+    for mid, mod in av_spec.MODULE_REGISTRY.items():
+        supported = av_spec.module_supports(mod, agent_os(agent), agent_arch(agent),
+                                            agent.agent_version or "0.0.0")
+        default = bool(mod.get("default_enabled", False)) if supported else False
+        final[mid] = bool(raw_current.get(mid, default)) and supported
     for mid, enabled in modules.items():
         if mid not in av_spec.MODULE_REGISTRY:
             raise HTTPException(422, f"unknown module: {mid}")

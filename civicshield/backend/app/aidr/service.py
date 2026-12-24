@@ -356,9 +356,9 @@ def _windows_event_mapping(eid: int, msg: str) -> Dict[str, Any]:
         out.update(category="malware", action="defender_malware_detected", severity="critical",
                    rule_name=threat[:200])
     elif eid in (5001,):
-        out.update(category="malware", action="defender_realtime_disabled", severity="high")
+        out.update(category="defense_evasion", action="defender_realtime_disabled", severity="high")
     elif eid == 5007:
-        out.update(category="malware", action="defender_config_changed", severity="medium")
+        out.update(category="configuration", action="defender_config_changed", severity="low")
     else:
         out.update(category="system", action=f"windows_event_{eid}", severity="info")
     return out
@@ -673,7 +673,7 @@ def _propose_for_event(db: Session, inc: Incident, ev: SecurityEvent, actor: str
         if ev.file_path:
             proposals.append(("quarantine_file", ev.file_path, {},
                               f"YARA rule {ev.rule_name or 'match'} matched this file"))
-    elif ev.category == "malware":
+    elif ev.category == "malware" and ev.action == "defender_malware_detected":
         if ev.file_path:
             proposals.append(("quarantine_file", ev.file_path, {}, "Malware detected by endpoint protection"))
     if ev.src_ip and not _is_private_ip(ev.src_ip):
@@ -758,11 +758,15 @@ def correlate_events(db: Session, rows: List[SecurityEvent], actor: str = "aidr"
                 db, ev, f"yara:{ev.agent_id}:{ev.rule_name}:{ev.file_path}",
                 f"YARA match {ev.rule_name or 'rule'} on {host}" + (f": {os.path.basename(ev.file_path)}" if ev.file_path else ""),
                 sev if _rank(sev) >= _rank("high") else "high", "yara", actor)
-        if inc is None and ev.category == "malware":
+        if inc is None and ev.category == "malware" and ev.action == "defender_malware_detected":
             inc = _upsert_incident(
                 db, ev, f"malware:{ev.agent_id}:{ev.rule_name or ev.file_hash or ev.action}",
                 f"Endpoint malware alert on {host}" + (f": {ev.rule_name}" if ev.rule_name else ""),
                 "critical", "malware", actor)
+        if inc is None and ev.action == "defender_realtime_disabled":
+            inc = _upsert_incident(
+                db, ev, f"defender_rt_off:{ev.agent_id}:{int(ev.ts // 3600)}",
+                f"Defender real-time protection disabled on {host}", "high", "defense_evasion", actor)
         if inc is None and ev.action == "audit_log_cleared":
             inc = _upsert_incident(db, ev, f"win1102:{ev.agent_id}:{int(ev.ts // 3600)}",
                                    f"Windows audit log cleared on {host}", "critical", "integrity", actor)
@@ -1053,12 +1057,8 @@ def review_incident(db: Session, incident_id: int, actor: str = "ai", trigger: s
         raise HTTPException(404, "incident not found")
     events = (db.query(SecurityEvent).filter(SecurityEvent.incident_id == inc.id)
               .order_by(SecurityEvent.ts.asc()).limit(60).all())
-    if not events:
-        # fall back to recent events for the same asset/host in the last 24h
-        events = (db.query(SecurityEvent)
-                  .filter(SecurityEvent.ts >= _now() - 86400)
-                  .order_by(SecurityEvent.ts.desc()).limit(25).all())
-        events = list(reversed(events))
+    # Never pull unrelated global events into a review: evidence must belong to
+    # this incident (or the review correctly reports that no events are linked).
     evidence_lines = []
     for e in events[-30:]:
         evidence_lines.append(
@@ -1135,6 +1135,9 @@ def review_incident(db: Session, incident_id: int, actor: str = "ai", trigger: s
         else:
             if target.lower() not in evidence_low:
                 continue  # hallucinated target is rejected
+        if atype == "block_ip":
+            if _is_private_ip(target) or target in _public_server_ips():
+                continue  # never auto-propose blocking private/control-plane addresses
         if (atype, target) in seen_actions:
             continue
         if _invalid_action_target(atype, target, {}):
@@ -1212,8 +1215,9 @@ def _fallback_review(inc: Incident, events: List[SecurityEvent]) -> Dict[str, An
         mitre.append("T1070")
     if "credential_theft" in text_all or "mimikatz" in text_all:
         mitre.append("T1003")
+    server_ips = _public_server_ips()
     for ip in src_ips[:2]:
-        if not _is_private_ip(ip):
+        if not _is_private_ip(ip) and ip not in server_ips:
             actions.append({"action_type": "block_ip", "target": ip,
                             "reason": "Source IP observed in correlated authentication activity"})
     for path in files[:2]:
@@ -1446,12 +1450,19 @@ def handle_job_result(db: Session, agent, job, status: str, result: Dict[str, An
                     rr.last_matched_at = _now()
         return
     if jtype == "FIREWALL_LIST":
+        if status != "succeeded":
+            return
         snap = db.query(AiDRFirewallSnapshot).filter(AiDRFirewallSnapshot.agent_id == agent.id).first()
         if snap is None:
             snap = AiDRFirewallSnapshot(agent_id=agent.id)
             db.add(snap)
+        supported = bool(isinstance(result, dict) and result.get("supported"))
+        # Never wipe a previously successful snapshot with a partial/failed refresh.
+        if not supported and snap is not None and snap.supported:
+            snap.error = str((result or {}).get("error") or "refresh_failed")[:500]
+            return
         snap.asset_id = asset_id or snap.asset_id or ""
-        snap.supported = 1 if (isinstance(result, dict) and result.get("supported")) else 0
+        snap.supported = 1 if supported else 0
         snap.engine = str((result or {}).get("engine") or "")[:64]
         snap.policy_json = _dumps((result or {}).get("policy") or {})
         rules = (result or {}).get("rules") or []

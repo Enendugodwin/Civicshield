@@ -182,14 +182,14 @@ class WindowsPlatform(BasePlatform):
             "$profiles=@(Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{"
             " name=$_.Name; enabled=[bool]$_.Enabled; inbound=[string]$_.DefaultInboundAction;"
             " outbound=[string]$_.DefaultOutboundAction } });"
-            "$rules=@(Get-NetFirewallRule | Where-Object {$_.Enabled -eq 'True'} | Select-Object -First 250 | ForEach-Object {"
+            "$rules=@(Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {$_.Enabled -eq 'True'} | Select-Object -First 120 | ForEach-Object {"
             " $af=$_ | Get-NetFirewallAddressFilter; $pf=$_ | Get-NetFirewallPortFilter;"
             " [pscustomobject]@{ name=[string]$_.DisplayName; direction=[string]$_.Direction;"
             " action=[string]$_.Action; protocol=[string]$pf.Protocol; port=[string]$pf.LocalPort;"
             " remote=([string]($af.RemoteAddress -join ',')); managed=($_.DisplayName -like 'CivicShield*') } });"
             "@{profiles=$profiles; rules=$rules} | ConvertTo-Json -Depth 5 -Compress"
         )
-        res = self._ps(script, timeout=25)
+        res = self._ps(script, timeout=45)
         if res["rc"] != 0 or not res["stdout"].strip():
             return {"supported": False, "rules": [], "policy": {},
                     "error": (res["stderr"] or "powershell_failed")[:300], "collected_at": time.time()}
