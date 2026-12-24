@@ -139,11 +139,7 @@ export default function Overview() {
   ];
 
   return (
-    <Page title="Exposure Management Command Center" crumb="CivicShield / Overview / Command Center"
-      actions={<span className="console-pill">
-        <span className={`h-1.5 w-1.5 rounded-full ${health?.ai?.available ? 'bg-accent-soft' : 'bg-amber-400'}`} />
-        {health?.ai?.available ? 'DeepSeek live' : 'Offline fallback'}
-      </span>}>
+    <Page title="Exposure Management Command Center" crumb="CivicShield / Overview / Command Center">
 
       <section className="xdr-stage card">
         {/* Decorative rings behind the exposure hub */}

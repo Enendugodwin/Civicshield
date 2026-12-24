@@ -60,9 +60,9 @@ function loadCollapsed(): string[] {
   }
 }
 
-export default function SiteNav({ onNav }: { onNav?: () => void }) {
+export default function SiteNav({ onNav, collapsed = false }: { onNav?: () => void; collapsed?: boolean }) {
   const [query, setQuery] = useState('');
-  const [collapsed, setCollapsed] = useState<string[]>(loadCollapsed);
+  const [collapsedGroups, setCollapsedGroups] = useState<string[]>(loadCollapsed);
   const needle = query.trim().toLowerCase();
   const searching = needle.length > 0;
 
@@ -74,12 +74,49 @@ export default function SiteNav({ onNav }: { onNav?: () => void }) {
   })).filter((group) => group.items.length > 0), [needle, searching]);
 
   const toggle = (label: string) => {
-    setCollapsed((prev) => {
+    setCollapsedGroups((prev) => {
       const next = prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label];
       try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
       return next;
     });
   };
+
+  if (collapsed) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <nav className="min-h-0 flex-1 overflow-y-auto px-2 py-2" aria-label="Primary">
+          {NAV_GROUPS.map((group, gi) => (
+            <div key={group.label} className={gi === 0 ? '' : 'mt-2 border-t border-line/40 pt-2'}>
+              {group.items.map((item) => (
+                <NavLink
+                  key={item.to + item.label}
+                  to={item.to}
+                  end={item.end}
+                  onClick={onNav}
+                  title={item.label}
+                  aria-label={item.label}
+                  className={({ isActive }) =>
+                    `console-nav-item group flex items-center justify-center px-0 py-2.5 transition-colors ${
+                      isActive ? 'font-medium text-white' : 'text-slate-400 hover:bg-white/[0.035] hover:text-slate-100'
+                    }`
+                  }
+                >
+                  {({ isActive }) => (
+                    <item.icon
+                      size={16}
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                      className={isActive ? 'shrink-0 text-accent-soft' : 'shrink-0 text-slate-500 group-hover:text-slate-300'}
+                    />
+                  )}
+                </NavLink>
+              ))}
+            </div>
+          ))}
+        </nav>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -100,7 +137,7 @@ export default function SiteNav({ onNav }: { onNav?: () => void }) {
           <div className="px-2 py-3 text-[13px] text-slate-500">No pages match.</div>
         )}
         {groups.map((group, gi) => {
-          const isCollapsed = !searching && collapsed.includes(group.label);
+          const isCollapsed = !searching && collapsedGroups.includes(group.label);
           return (
             <div key={group.label} className={gi === 0 ? 'pt-0.5' : 'mt-3.5'}>
               <button

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, Outlet } from 'react-router-dom';
-import { ChevronRight, Menu, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Menu, X } from 'lucide-react';
 import SiteNav, { BrandMark } from './SiteNav';
 import { api } from '../api';
 import { THEMES, applyTheme, getTheme, type ThemeId } from '../theme';
@@ -13,6 +13,17 @@ function aiTone(status: string) {
 
 export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: any }) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem('cs_sidebar_collapsed') === '1'; } catch { return false; }
+  });
+  const collapsed = sidebarCollapsed && !mobileOpen;
+  const toggleSidebar = () => {
+    setSidebarCollapsed((v) => {
+      const next = !v;
+      try { localStorage.setItem('cs_sidebar_collapsed', next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+  };
   const [role, setRole] = useState(localStorage.getItem('cs_role') ?? 'admin');
   const [theme, setTheme] = useState<ThemeId>(getTheme());
   const [tenant, setTenant] = useState(localStorage.getItem('cs_tenant') ?? 'live');
@@ -51,12 +62,12 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
       )}
 
       <aside
-        className={`${mobileOpen ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-50 w-[min(260px,86vw)] shrink-0 flex-col border-r border-line/80 bg-rail md:sticky md:top-0 md:flex md:h-screen md:max-h-screen md:w-[232px]`}
+        className={`${mobileOpen ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-50 w-[min(260px,86vw)] shrink-0 flex-col border-r border-line/80 bg-rail md:sticky md:top-0 md:flex md:h-screen md:max-h-screen ${sidebarCollapsed ? 'md:w-[64px]' : 'md:w-[232px]'}`}
         aria-label="Sidebar"
       >
-        <div className="flex min-h-[3.75rem] items-center gap-2 border-b border-line/50 px-4 py-3">
+        <div className={`flex min-h-[3.75rem] items-center gap-2 border-b border-line/50 py-3 ${collapsed ? 'justify-center px-2' : 'px-4'}`}>
           <Link to="/" onClick={() => setMobileOpen(false)} aria-label="CivicShield home" className="min-w-0 rounded-md">
-            <BrandMark />
+            <BrandMark compact={collapsed} />
           </Link>
           <button
             className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-400 hover:bg-white/5 hover:text-white md:hidden"
@@ -65,8 +76,9 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
           ><X size={16} /></button>
         </div>
 
-        <SiteNav onNav={() => setMobileOpen(false)} />
+        <SiteNav onNav={() => setMobileOpen(false)} collapsed={collapsed} />
 
+        {!collapsed && (
         <div className="mt-auto grid gap-2 border-t border-line/60 bg-black/20 px-4 py-3 text-[11px] text-slate-400">
           <div className="grid gap-1">
             <span className="text-[9.5px] font-semibold uppercase tracking-[0.1em] text-slate-500">Environment</span>
@@ -116,11 +128,22 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
             {THEMES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
           </select>
         </div>
+        )}
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Desktop console utility bar */}
         <header className="console-topbar sticky top-0 z-30 hidden h-11 items-center gap-3 border-b border-line/60 px-6 md:flex lg:px-8">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-white/5 hover:text-white"
+          >
+            {sidebarCollapsed ? <ChevronRight size={16} aria-hidden="true" /> : <ChevronLeft size={16} aria-hidden="true" />}
+          </button>
           <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-slate-500">
             <span className="font-medium text-slate-200">CivicShield</span>
             <ChevronRight size={12} aria-hidden="true" className="text-slate-600" />
@@ -129,10 +152,6 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
             <span className="text-slate-400">Console</span>
           </div>
           <div className="ml-auto flex items-center gap-2">
-            <span className="console-pill">
-              <span className={`h-1.5 w-1.5 rounded-full ${aiTone(aiStatus)}`} aria-hidden="true" />
-              {aiStatus === 'online' ? 'AI live' : aiStatus === 'fallback' ? 'AI fallback' : aiStatus}
-            </span>
             <span className="console-pill font-mono">
               {localAuth ? (sessionUser?.role ?? auth?.role ?? 'user') : role}
             </span>
@@ -149,10 +168,6 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
           ><Menu size={18} /></button>
           <BrandMark compact />
           <span className="font-display text-[13.5px] font-semibold text-white">CivicShield</span>
-          <span className="ml-auto flex items-center gap-1.5 text-[11px] text-slate-400">
-            <span className={`h-1.5 w-1.5 rounded-full ${aiTone(aiStatus)}`} aria-hidden="true" />
-            {aiStatus}
-          </span>
         </div>
 
         <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 pb-12 sm:px-6 md:px-6 md:py-5 lg:px-8">
