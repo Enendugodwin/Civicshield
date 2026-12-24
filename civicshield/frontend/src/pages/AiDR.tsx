@@ -111,6 +111,13 @@ export default function AiDR() {
   const [assets, setAssets] = useState<any[]>([]);
   const [agents, setAgents] = useState<any[]>([]);
   const [settings, setSettings] = useState<any>(null);
+  const [modePanelOpen, setModePanelOpen] = useState<boolean>(() => {
+    try { return localStorage.getItem('cs_aidr_mode_open') === '1'; } catch { return false; }
+  });
+  const setModePanel = (open: boolean) => {
+    setModePanelOpen(open);
+    try { localStorage.setItem('cs_aidr_mode_open', open ? '1' : '0'); } catch { /* ignore */ }
+  };
 
   // Events state
   const [events, setEvents] = useState<any[]>([]);
@@ -626,7 +633,7 @@ export default function AiDR() {
           }}>{settings.mode_short || settings.mode} mode</span>
           {settings.high_alert && <span className="badge shrink-0 border border-red-400/60 bg-red-500/15 text-red-200">AI executes without approval</span>}
           <span className="min-w-0 flex-1 basis-[240px] text-[11.5px] leading-snug text-slate-400">{settings.mode_description}</span>
-          <button type="button" className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]" onClick={() => { setTab('response'); window.history.replaceState(null, '', '/aidr?tab=response'); }}>
+          <button type="button" className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]" onClick={() => { setModePanel(true); setTab('response'); window.history.replaceState(null, '', '/aidr?tab=response'); }}>
             <SlidersHorizontal size={12} aria-hidden="true" /> Manage mode
           </button>
         </div>
@@ -1398,15 +1405,28 @@ export default function AiDR() {
                 borderColor: 'rgba(248,113,113,0.55)',
                 background: 'linear-gradient(135deg, rgba(220,38,38,0.10), rgba(25,33,52,0.86) 55%)',
               } : undefined}>
-              <div className="flex flex-wrap items-center gap-2">
+              <button type="button" onClick={() => setModePanel(!modePanelOpen)}
+                aria-expanded={modePanelOpen} aria-controls="aidr-mode-panel"
+                className="flex w-full min-w-0 flex-wrap items-center gap-2 rounded-md text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-soft">
+                {modePanelOpen
+                  ? <ChevronDown size={15} className="shrink-0 text-slate-400" aria-hidden="true" />
+                  : <ChevronRight size={15} className="shrink-0 text-slate-400" aria-hidden="true" />}
                 <h3 className="text-[13px] font-semibold text-slate-100">AI enforcement mode</h3>
-                <span className="text-[11px] text-slate-500">How much autonomy the AI has over response actions</span>
+                <span className="min-w-0 text-[11px] text-slate-500">{modePanelOpen ? 'How much autonomy the AI has over response actions' : `${settings.mode_label || settings.mode} · ${settings.auto_approve_enabled ? 'autonomous actions armed' : 'human approval required'}`}</span>
+                <span className="badge shrink-0" style={{
+                  background: (settings.mode_tone || '#facc15') + '1f',
+                  color: settings.mode_tone || '#facc15',
+                  border: `1px solid ${(settings.mode_tone || '#facc15')}66`,
+                }}>{settings.mode_short || settings.mode}</span>
                 {settings.high_alert && (
-                  <span className="badge ml-auto border border-red-400/60 bg-red-500/15 text-red-200">
+                  <span className="badge shrink-0 border border-red-400/60 bg-red-500/15 text-red-200">
                     <Zap size={11} aria-hidden="true" /> HIGH-ALERT ARMED
                   </span>
                 )}
-              </div>
+                <span className="ml-auto shrink-0 text-[11px] text-slate-400">{modePanelOpen ? 'Collapse' : 'Expand'}</span>
+              </button>
+              {modePanelOpen && (
+              <div id="aidr-mode-panel" className="grid min-w-0 gap-3">
               <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
                 {(settings.modes ?? []).map((m: any) => {
                   const active = settings.mode === m.id;
@@ -1497,6 +1517,8 @@ export default function AiDR() {
                   Mode changes are audited. High-alert and custom auto-execute actions are signed, audited and reversible from the Response desk; isolation is reversible with restore_host.
                 </span>
               </div>
+              </div>
+              )}
             </div>
           )}
 
