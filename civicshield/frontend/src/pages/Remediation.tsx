@@ -95,10 +95,10 @@ export default function Remediation() {
       actions={<span className="text-[11px] text-slate-500">Advisory / simulated only — never touches production</span>}>
       {err && <Err msg={err} />}
       <div className="card grid gap-2">
-        <div className="flex flex-wrap items-end gap-2">
-          <label className="grid min-w-0 flex-1 gap-1 text-[11px] text-slate-500">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <label className="grid w-full min-w-0 flex-1 gap-1 text-[11px] text-slate-500">
             Finding to remediate
-            <select className="input" value={fid} onChange={(e) => { setFid(e.target.value); setPlan(null); setAudit([]); }}
+            <select className="input w-full min-w-0 max-w-full truncate" value={fid} onChange={(e) => { setFid(e.target.value); setPlan(null); setAudit([]); }}
               disabled={loading || findings.length === 0}>
               {findings.length === 0 && <option value="">No open findings</option>}
               {findings.map((f) => (
@@ -108,7 +108,7 @@ export default function Remediation() {
               ))}
             </select>
           </label>
-          <button className="btn" onClick={propose} disabled={!fid || busy}>
+          <button className="btn w-full shrink-0 sm:w-auto" onClick={propose} disabled={!fid || busy}>
             <Wrench size={14} aria-hidden="true" /> {busy ? 'Working…' : 'Generate plan'}
           </button>
         </div>
