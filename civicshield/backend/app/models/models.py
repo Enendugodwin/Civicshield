@@ -400,6 +400,7 @@ class Conversation(Base):
     user_id = Column(String, default="")
     title = Column(String, default="New conversation")
     summary = Column(Text, default="")
+    incident_id = Column(Integer, default=0)  # bound War Room incident (0 = normal chat)
     created_at = Column(Float, default=_ts)
     updated_at = Column(Float, default=_ts)
 

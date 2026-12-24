@@ -177,6 +177,9 @@ def ensure_schema() -> None:
                         conn.execute(text(
                             f'ALTER TABLE IF EXISTS "{schema}".incidents '
                             f'ADD COLUMN IF NOT EXISTS {name} {ddl}'))
+                    conn.execute(text(
+                        f'ALTER TABLE IF EXISTS "{schema}".ai_conversations '
+                        f'ADD COLUMN IF NOT EXISTS incident_id INTEGER DEFAULT 0'))
         except Exception:  # noqa: BLE001
             pass
         return
@@ -188,6 +191,10 @@ def ensure_schema() -> None:
                 for name, ddl in _INCIDENT_COLUMNS:
                     if name not in cols:
                         conn.execute(f"ALTER TABLE incidents ADD COLUMN {name} {ddl}")
+            ccols = {r[1] for r in conn.execute("PRAGMA table_info(ai_conversations)").fetchall()}
+            if ccols and "incident_id" not in ccols:
+                conn.execute("ALTER TABLE ai_conversations ADD COLUMN incident_id INTEGER DEFAULT 0")
+            if cols or ccols:
                 conn.commit()
     except Exception:  # noqa: BLE001
         pass

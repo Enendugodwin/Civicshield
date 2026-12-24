@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Plus, RotateCcw, ShieldAlert, X } from 'lucide-react';
+import { Check, Plus, RotateCcw, ShieldAlert, Siren, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page, download } from '../components/ui';
 
@@ -304,6 +305,9 @@ export default function Incidents() {
                 </h3>
                 <div className="text-[11px] text-slate-500">Incident Response · full-screen review · Esc to close</div>
               </div>
+              <Link to={`/assistant?mode=war&incident=${sel}`} className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]">
+                <Siren size={13} aria-hidden="true" /> Open War Room
+              </Link>
               <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={closeIncident}>
                 <X size={14} aria-hidden="true" /> Close
               </button>

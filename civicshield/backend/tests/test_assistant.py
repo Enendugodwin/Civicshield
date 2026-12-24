@@ -329,3 +329,46 @@ def test_sse_stream_and_health_capabilities():
     long_text = "x" * 4001
     assert client.post(f"/api/ai/conversations/{cid}/messages",
                        json={"content": long_text}, headers=OP).status_code == 422
+
+
+def test_war_room_conversation_incident_scoped():
+    inc = client.post("/api/incidents", headers=OP,
+                      json={"title": "War Room Test Incident", "severity": "high"}).json()
+    iid = inc["id"]
+    try:
+        created = client.post("/api/ai/conversations", headers=OP,
+                              json={"title": "War Room test", "incident_id": iid})
+        assert created.status_code == 201, created.text
+        cid = created.json()["id"]
+        assert created.json()["incident_id"] == iid
+        detail = client.get(f"/api/ai/conversations/{cid}", headers=OP).json()
+        assert detail["incident_id"] == iid
+
+        what = _ask(cid, "what happened?")
+        assert "War Room Test Incident" in what["content"]
+        assert "high" in what["content"].lower()
+        assert what["meta"]["refs"].get("incident_id") == iid
+
+        contain = _ask(cid, "what should we do first?")
+        assert "War Room Test Incident" in contain["content"]
+        assert "containment" in contain["content"].lower()
+
+        review = _ask(cid, "run AI review")
+        assert review["meta"].get("task", {}).get("type") == "review_incident"
+        assert review["meta"]["task"]["status"] == "pending_approval"
+
+        # Unknown incident is rejected.
+        bad = client.post("/api/ai/conversations", headers=OP,
+                          json={"title": "nope", "incident_id": 999999})
+        assert bad.status_code == 404
+    finally:
+        db = SessionLocal()
+        try:
+            from app.models.models import Incident, IncidentEvent
+            db.query(IncidentEvent).filter(IncidentEvent.incident_id == iid).delete(synchronize_session=False)
+            row = db.get(Incident, iid)
+            if row is not None:
+                db.delete(row)
+            db.commit()
+        finally:
+            db.close()

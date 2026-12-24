@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity, AlertTriangle, Bot, Check, ChevronRight, Clock, Copy, Download, FileSearch, Flame,
-  Loader2, Lock, MessageSquare, Pencil, Plus, RotateCcw, ScanSearch, Search, Send, Server,
-  ShieldCheck, Siren, Sparkles, Square, Trash2, Upload, X,
+  Loader2, Lock, MessageSquare, Pause, Pencil, Play, Plus, RefreshCw, RotateCcw, ScanSearch, Search, Send, Server,
+  ShieldAlert, ShieldCheck, Siren, Sparkles, Square, Trash2, Unlock, Upload, X,
 } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Err, Page } from '../components/ui';
@@ -36,6 +36,17 @@ const SIDE_PROMPTS = [
   { text: 'Check YARA rules and recent file scan results.', label: 'YARA status' },
   { text: 'Are there any exposed attack paths I should fix first?', label: 'Attack surface' },
 ];
+
+const WAR_PROMPTS = [
+  { text: 'What happened? Give me the incident timeline and key evidence.', label: 'What happened?', hint: 'Timeline and key evidence', icon: FileSearch },
+  { text: 'What is the attacker doing and which hosts are affected?', label: 'Attacker activity', hint: 'Hosts, tactics and scope', icon: AlertTriangle },
+  { text: 'What should we do first? Draft a containment plan.', label: 'Containment plan', hint: 'Prioritized next actions', icon: ShieldCheck },
+  { text: 'Summarize this incident for handoff.', label: 'Handoff summary', hint: 'Decision-ready brief', icon: MessageSquare },
+];
+
+const WAR_SEV_TONE: Record<string, string> = {
+  critical: '#f43f5e', high: '#fb923c', medium: '#facc15', low: '#38bdf8', info: '#94a3b8',
+};
 
 function relTime(ts?: number) {
   if (!ts) return '';
@@ -84,7 +95,7 @@ function renderMd(text: string): string {
 }
 
 type Msg = { id: number; role: string; content: string; meta: any };
-type Conv = { id: number; title: string; preview: string; updated_at: number };
+type Conv = { id: number; title: string; preview: string; updated_at: number; incident_id?: number };
 
 export default function AIAssistant() {
   const [convs, setConvs] = useState<Conv[]>([]);
@@ -100,6 +111,19 @@ export default function AIAssistant() {
   const [copied, setCopied] = useState<number | null>(null);
   const [gone, setGone] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+  const [mode, setMode] = useState<'chat' | 'war'>(() => new URLSearchParams(window.location.search).get('mode') === 'war' ? 'war' : 'chat');
+  const [warIncidents, setWarIncidents] = useState<any[]>([]);
+  const [warIncidentId, setWarIncidentId] = useState<number | null>(() => {
+    const v = Number(new URLSearchParams(window.location.search).get('incident'));
+    return Number.isFinite(v) && v > 0 ? v : null;
+  });
+  const [warDetail, setWarDetail] = useState<any>(null);
+  const [warLoading, setWarLoading] = useState(false);
+  const [warLive, setWarLive] = useState(true);
+  const [warUpdatedAt, setWarUpdatedAt] = useState<number | null>(null);
+  const [warBusy, setWarBusy] = useState<string | null>(null);
+  const [warNotice, setWarNotice] = useState('');
+  const [warSettings, setWarSettings] = useState<any>(null);
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -208,9 +232,14 @@ export default function AIAssistant() {
     if (!body || busy) return;
     setErr('');
     let id = cid;
-    if (id == null) {
+    const boundIncident = mode === 'war' ? warIncidentId : null;
+    const boundConv = convs.find((c) => c.id === id);
+    const needsNew = id == null || (boundIncident != null && Number(boundConv?.incident_id || 0) !== boundIncident);
+    if (needsNew) {
       try {
-        const c = await api.post('/api/ai/conversations', { title: body.slice(0, 60) });
+        const c: any = await api.post('/api/ai/conversations', boundIncident != null
+          ? { title: `War Room · incident #${boundIncident}`, incident_id: boundIncident }
+          : { title: body.slice(0, 60) });
         setConvs((l) => [c, ...l]);
         id = c.id;
         setCid(c.id);
@@ -343,84 +372,144 @@ export default function AIAssistant() {
 
   const lastTask = (m: Msg) => m.meta?.task as { id: number; type: string; status: string; correlation_id: string } | undefined;
 
-  return (
-    <Page title="AI Assistant" crumb="CivicShield / Security Workflow / AI Assistant"
-      actions={
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="console-pill"><ShieldCheck size={12} className="text-accent-soft" aria-hidden="true" /> Grounded in live records</span>
-          <span className="console-pill"><Lock size={12} className="text-accent-soft" aria-hidden="true" /> Writes need approval</span>
-        </div>
-      }>
-      {err && <Err msg={err} retry={() => setErr('')} />}
+  const loadWarIncidents = useCallback(async () => {
+    try {
+      const list: any = await api.get('/api/incidents');
+      const arr = Array.isArray(list) ? list : (list?.items ?? []);
+      const rank: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+      const sorted = [...arr].sort((a: any, b: any) => {
+        const aa = ['open', 'contained'].includes(String(a.status)) ? 0 : 1;
+        const bb = ['open', 'contained'].includes(String(b.status)) ? 0 : 1;
+        if (aa !== bb) return aa - bb;
+        const sr = (rank[String(a.severity).toLowerCase()] ?? 9) - (rank[String(b.severity).toLowerCase()] ?? 9);
+        if (sr !== 0) return sr;
+        return Number(b.last_event_at ?? b.updated_at ?? b.created_at ?? 0) - Number(a.last_event_at ?? a.updated_at ?? a.created_at ?? 0);
+      });
+      setWarIncidents(sorted);
+      setWarIncidentId((cur) => {
+        if (cur != null && sorted.some((x: any) => x.id === cur)) return cur;
+        const preferred = sorted.find((x: any) => ['open', 'contained'].includes(String(x.status))) ?? sorted[0];
+        return preferred ? preferred.id : null;
+      });
+    } catch (e: any) { setErr(String(e?.message ?? e)); }
+  }, []);
 
-      <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[17rem_minmax(0,1fr)] xl:grid-cols-[17rem_minmax(0,1fr)_16rem]">
-        {sideOpen && <div className="fixed inset-0 z-30 bg-black/70 backdrop-blur-sm lg:hidden" onClick={() => setSideOpen(false)} aria-hidden="true" />}
+  const loadWarDetail = useCallback(async (id: number, silent = false) => {
+    if (!silent) setWarLoading(true);
+    try {
+      const d: any = await api.get(`/api/incidents/${id}`);
+      setWarDetail(d);
+      setWarUpdatedAt(Date.now());
+      const st: any = await api.get('/api/aidr/settings').catch(() => null);
+      if (st) setWarSettings(st);
+    } catch (e: any) { if (!silent) setErr(String(e?.message ?? e)); }
+    finally { if (!silent) setWarLoading(false); }
+  }, []);
 
-        <aside className={`${sideOpen ? 'fixed inset-y-0 left-0 z-40 flex w-[min(20rem,88vw)]' : 'hidden'} min-w-0 flex-col overflow-hidden rounded-xl border border-line/80 bg-surface/95 p-3 shadow-2xl lg:static lg:flex lg:h-[calc(100dvh-10.5rem)] lg:min-h-[560px] lg:shadow-none`} aria-label="Conversation history">
-          <div className="mb-2.5 flex items-center gap-2">
-            <MessageSquare size={14} className="text-accent-soft" aria-hidden="true" />
-            <h2 className="text-[13px] font-semibold text-slate-100">Conversations</h2>
-            <span className="ml-auto text-[10.5px] text-slate-500">{convs.length} thread{convs.length === 1 ? '' : 's'}</span>
-            <button className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px] lg:hidden" onClick={() => setSideOpen(false)} aria-label="Close history"><X size={13} aria-hidden="true" /></button>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button className="btn min-w-0 flex-1 !min-h-[34px] text-[12px]" onClick={newChat}><Plus size={14} aria-hidden="true" /> New chat</button>
-            <button className="btn-sec !min-h-[34px] !px-2.5" aria-label="Import conversation from JSON file"
-              title="Import a previously exported chat (JSON)"
-              onClick={() => fileRef.current?.click()}><Upload size={14} aria-hidden="true" /></button>
-            <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" aria-hidden="true" tabIndex={-1}
-              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importConv(f); }} />
-          </div>
-          <div className="relative mt-2">
-            <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden="true" />
-            <input className="input !min-h-[34px] py-1.5 pl-7 text-[12px]" placeholder="Search conversations" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search conversations" />
-          </div>
-          <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-0.5" role="list" aria-label="Conversation history">
-            {filtered.length === 0 && (
-              <div className="grid place-items-center gap-1.5 py-8 text-center">
-                <MessageSquare size={18} className="text-slate-600" aria-hidden="true" />
-                <p className="text-[12px] text-slate-500">{q.trim() ? 'No conversations match your search.' : 'No conversations yet. Start a new chat.'}</p>
-              </div>
-            )}
-            <div className="grid gap-1">
-              {filtered.map((c) => (
-                <div key={c.id} role="listitem"
-                  className={`group relative flex min-w-0 items-start gap-1 rounded-lg border px-2 py-2 transition-colors ${c.id === cid ? 'border-accent/35 bg-accent/[0.08]' : 'border-transparent hover:border-line/70 hover:bg-white/[0.025]'}`}>
-                  {c.id === cid && <span className="absolute left-0 top-2 h-[calc(100%-1rem)] w-[2px] rounded-full bg-accent-soft" aria-hidden="true" />}
-                  {editing === c.id ? (
-                    <input className="input min-w-0 flex-1 py-1 text-[12px]" value={editTitle}
-                      onChange={(e) => setEditTitle(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(c.id); if (e.key === 'Escape') setEditing(null); }}
-                      onBlur={() => saveTitle(c.id)} autoFocus aria-label="Conversation title" />
-                  ) : (
-                    <button className="min-w-0 flex-1 text-left" onClick={() => loadConv(c.id)} title={c.title || c.preview}>
-                      <span className="block break-words text-[12.5px] font-medium leading-snug text-slate-100"
-                        style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                        {c.title || 'New conversation'}
-                      </span>
-                      <span className="mt-1 flex items-center gap-1.5 text-[10.5px] text-slate-500">
-                        <Clock size={10} aria-hidden="true" />
-                        {relTime(c.updated_at) || 'recently'}
-                        {c.preview && <span className="min-w-0 flex-1 truncate">· {c.preview}</span>}
-                      </span>
-                    </button>
-                  )}
-                  <div className="flex shrink-0 items-center gap-0.5 lg:opacity-60 lg:group-hover:opacity-100">
-                    <button className="rounded p-1 text-slate-500 hover:bg-white/5 hover:text-slate-200" aria-label={`Rename conversation ${c.title}`}
-                      onClick={() => { setEditing(c.id); setEditTitle(c.title); }}><Pencil size={11} aria-hidden="true" /></button>
-                    <button className="rounded p-1 text-slate-600 hover:bg-white/5 hover:text-red-300" aria-label={`Delete conversation ${c.title}`}
-                      onClick={() => removeConv(c.id)}><Trash2 size={11} aria-hidden="true" /></button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="mt-2 border-t border-line/60 pt-2 text-[10.5px] leading-snug text-slate-500">
-            Threads expire after 24h of inactivity; exported history stays readable in Reports.
-          </div>
-        </aside>
+  useEffect(() => { loadWarIncidents(); }, [loadWarIncidents]);
+  useEffect(() => {
+    if (mode !== 'war') return;
+    api.get('/api/aidr/settings').then(setWarSettings).catch(() => {});
+  }, [mode]);
 
-        <section className="card flex h-[calc(100dvh-10.5rem)] min-h-[560px] min-w-0 flex-col overflow-hidden !p-0" aria-label="Assistant chat">
+  useEffect(() => {
+    if (mode !== 'war' || !warIncidentId) return;
+    let cancelled = false;
+    setWarDetail(null); setWarNotice(''); setMsgs([]); setGone(false); setErr('');
+    loadWarDetail(warIncidentId, false);
+    (async () => {
+      try {
+        const list: any = await api.get('/api/ai/conversations');
+        if (cancelled) return;
+        const all = Array.isArray(list) ? list : [];
+        setConvs(all);
+        const existing = all.find((c: any) => Number(c.incident_id || 0) === warIncidentId);
+        if (existing) {
+          const d: any = await api.get(`/api/ai/conversations/${existing.id}`);
+          if (cancelled) return;
+          setCid(existing.id); setMsgs(d.messages ?? []); setGone(!!d.expired);
+        } else {
+          const c: any = await api.post('/api/ai/conversations', { title: `War Room · incident #${warIncidentId}`, incident_id: warIncidentId });
+          if (cancelled) return;
+          setConvs((l) => [c, ...l]);
+          setCid(c.id); setMsgs([]); setGone(false);
+        }
+      } catch (e: any) { if (!cancelled) setErr(String(e?.message ?? e)); }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, warIncidentId]);
+
+  useEffect(() => {
+    if (mode !== 'war' || !warIncidentId || !warLive) return;
+    const timer = window.setInterval(() => {
+      loadWarDetail(warIncidentId, true);
+      loadWarIncidents();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [mode, warIncidentId, warLive, loadWarDetail, loadWarIncidents]);
+
+  const switchMode = (next: 'chat' | 'war') => {
+    if (next === mode) return;
+    setMode(next); setErr(''); setWarNotice('');
+    const params = new URLSearchParams(window.location.search);
+    params.delete('q');
+    if (next === 'war') {
+      if (warIncidentId) params.set('incident', String(warIncidentId));
+      params.set('mode', 'war');
+    } else {
+      params.delete('mode'); params.delete('incident');
+      const normal = convs.find((c) => !Number(c.incident_id || 0));
+      if (normal) loadConv(normal.id);
+      else { setCid(null); setMsgs([]); setGone(false); }
+    }
+    window.history.replaceState(null, '', `/assistant${params.toString() ? `?${params.toString()}` : ''}`);
+  };
+
+  const selectWarIncident = (id: number | null) => {
+    setWarIncidentId(id);
+    const params = new URLSearchParams(window.location.search);
+    params.set('mode', 'war');
+    if (id) params.set('incident', String(id)); else params.delete('incident');
+    window.history.replaceState(null, '', `/assistant?${params.toString()}`);
+  };
+
+  const warActionOp = async (id: number, op: 'approve' | 'reject' | 'revert') => {
+    if (warBusy) return;
+    setErr(''); setWarNotice(''); setWarBusy(`${op}-${id}`);
+    try {
+      const row: any = await api.post(`/api/aidr/actions/${id}/${op}`, op === 'revert' ? { auto_approve: false } : {});
+      setWarNotice(op === 'approve' ? `Action #${row.id} approved and queued for execution.` : op === 'reject' ? `Action #${row.id} rejected.` : `Revert action #${row.id} created and awaiting approval.`);
+      if (warIncidentId) await loadWarDetail(warIncidentId, true);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setWarBusy(null); }
+  };
+
+  const warReview = async () => {
+    if (!warIncidentId || warBusy) return;
+    setErr(''); setWarNotice(''); setWarBusy('review');
+    try {
+      const res: any = await api.post(`/api/aidr/incidents/${warIncidentId}/review`, {});
+      const rev = res.review || {};
+      setWarNotice(`AI review complete (${rev.model || 'fallback'}): severity ${rev.severity || '—'}, confidence ${Math.round((rev.confidence ?? 0) * 100)}%.${(res.created_actions ?? []).length ? ` ${res.created_actions.length} action(s) proposed.` : ''}`);
+      await loadWarDetail(warIncidentId, true);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setWarBusy(null); }
+  };
+
+  const warSetStatus = async (status: string) => {
+    if (!warIncidentId || warBusy) return;
+    setErr(''); setWarNotice(''); setWarBusy(`status-${status}`);
+    try {
+      await api.patch(`/api/incidents/${warIncidentId}`, { status });
+      setWarNotice(`Incident #${warIncidentId} marked ${status}.`);
+      await loadWarDetail(warIncidentId, true);
+      await loadWarIncidents();
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setWarBusy(null); }
+  };
+
+  const activeWarCount = warIncidents.filter((i: any) => ['open', 'contained'].includes(String(i.status))).length;
+
+  const chatPanel = (
+        <section className={`card flex min-w-0 flex-col overflow-hidden !p-0 ${mode === 'war' ? 'h-[calc(100dvh-13.5rem)] min-h-[560px]' : 'h-[calc(100dvh-10.5rem)] min-h-[560px]'}`} aria-label="Assistant chat">
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line/70 bg-raised/50 px-3 py-2.5 sm:px-4">
             <button className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px] lg:hidden" onClick={() => setSideOpen(true)} aria-label="Open history"><MessageSquare size={13} aria-hidden="true" /> History</button>
             <div className="flex min-w-0 items-center gap-2">
@@ -429,13 +518,14 @@ export default function AIAssistant() {
               </span>
               <div className="min-w-0">
                 <h2 className="truncate text-[13px] font-semibold text-slate-100">
-                  {cid != null ? (convs.find((c) => c.id === cid)?.title || 'Assistant thread') : 'CivicShield Assistant'}
+                  {cid != null ? (convs.find((c) => c.id === cid)?.title || 'Assistant thread') : mode === 'war' ? `War Room${warIncidentId ? ` · incident #${warIncidentId}` : ''}` : 'CivicShield Assistant'}
                 </h2>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-slate-500">
                   <span className="inline-flex items-center gap-1">
                     <span className={`h-1.5 w-1.5 rounded-full ${busy ? 'animate-pulse bg-amber-400' : 'bg-emerald-400'}`} aria-hidden="true" />
                     {busy ? 'Working on your request…' : 'Ready'}
                   </span>
+                  {mode === 'war' && warIncidentId != null && <span className="rounded border border-rose-400/40 bg-rose-500/10 px-1.5 py-px font-mono text-rose-200">incident #{warIncidentId}</span>}
                   {lastAsset != null && <span className="rounded border border-line/70 bg-black/20 px-1.5 py-px font-mono text-slate-400">context asset #{lastAsset}</span>}
                 </div>
               </div>
@@ -458,18 +548,19 @@ export default function AIAssistant() {
             {msgs.length === 0 && (
               <div className="grid h-full min-h-[320px] place-items-center">
                 <div className="mx-auto grid w-full max-w-[46rem] gap-4 py-2 text-center">
-                  <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl border border-accent/30 bg-accent/10 text-accent-soft shadow-[0_0_36px_rgba(45,212,191,0.12)]" aria-hidden="true">
-                    <Sparkles size={24} />
+                  <div className={`mx-auto grid h-14 w-14 place-items-center rounded-2xl border shadow-[0_0_36px_rgba(45,212,191,0.12)] ${mode === 'war' ? 'border-rose-400/40 bg-rose-500/10 text-rose-300' : 'border-accent/30 bg-accent/10 text-accent-soft'}`} aria-hidden="true">
+                    {mode === 'war' ? <Siren size={24} /> : <Sparkles size={24} />}
                   </div>
                   <div className="grid gap-1.5">
-                    <h3 className="text-[18px] font-semibold tracking-tight text-slate-100">Ask your security console anything</h3>
+                    <h3 className="text-[18px] font-semibold tracking-tight text-slate-100">{mode === 'war' ? 'War Room assistant ready' : 'Ask your security console anything'}</h3>
                     <p className="mx-auto max-w-[36rem] text-[12.5px] leading-relaxed text-slate-400">
-                      I investigate live assets, findings, AiDR events, incidents, threat feeds, host firewall and YARA scans.
-                      Write actions create an approval task first and only run after you approve them.
+                      {mode === 'war'
+                        ? 'Ask about this incident’s evidence, affected hosts, attacker activity, containment options or handoff summary. Answers are grounded in the selected incident and live records; reviews and response actions still require approval.'
+                        : 'I investigate live assets, findings, AiDR events, incidents, threat feeds, host firewall and YARA scans. Write actions create an approval task first and only run after you approve them.'}
                     </p>
                   </div>
                   <div className="grid gap-2 text-left sm:grid-cols-2">
-                    {PROMPT_CARDS.map((p) => (
+                    {(mode === 'war' ? WAR_PROMPTS : PROMPT_CARDS).map((p) => (
                       <button key={p.text} type="button" disabled={busy} onClick={() => send(p.text)}
                         className="group flex min-w-0 items-start gap-2.5 rounded-xl border border-line/70 bg-white/[0.02] p-2.5 text-left transition-colors hover:border-accent/40 hover:bg-accent/[0.05] disabled:opacity-50">
                         <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-line/60 bg-black/20 text-accent-soft" aria-hidden="true">
@@ -557,7 +648,7 @@ export default function AIAssistant() {
             <div className="rounded-xl border border-line/80 bg-field/70 p-1.5 transition-colors focus-within:border-accent/50">
               <textarea ref={inputRef} className="max-h-36 min-h-[40px] w-full min-w-0 resize-none bg-transparent px-2 py-1.5 text-[13px] leading-relaxed text-slate-100 outline-none placeholder:text-slate-600"
                 rows={1}
-                placeholder={gone ? 'Conversation expired — start a new chat' : 'Ask about assets, findings, events, incidents, threats, firewall, YARA… (Ctrl+K to focus)'}
+                placeholder={gone ? 'Conversation expired — start a new chat' : mode === 'war' ? 'Ask about this incident — what happened, containment, hosts, handoff… (Ctrl+K)' : 'Ask about assets, findings, events, incidents, threats, firewall, YARA… (Ctrl+K to focus)'}
                 aria-label="Message the assistant" disabled={gone}
                 value={input}
                 onChange={(e) => { setInput(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${Math.min(e.target.scrollHeight, 144)}px`; }}
@@ -581,6 +672,98 @@ export default function AIAssistant() {
             </p>
           </div>
         </section>
+  );
+
+  return (
+    <Page title="AI Assistant" crumb="CivicShield / Security Workflow / AI Assistant">
+      {err && <Err msg={err} retry={() => setErr('')} />}
+
+      <div className="card flex flex-wrap items-center gap-1.5 p-1.5" role="tablist" aria-label="Assistant mode">
+        <button type="button" role="tab" aria-selected={mode === 'chat'} onClick={() => switchMode('chat')}
+          className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] transition-colors ${mode === 'chat' ? 'bg-accent/20 font-medium text-white' : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'}`}>
+          <MessageSquare size={14} aria-hidden="true" /> Chat
+        </button>
+        <button type="button" role="tab" aria-selected={mode === 'war'} onClick={() => switchMode('war')}
+          className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 py-1.5 text-[12.5px] transition-colors ${mode === 'war' ? 'bg-accent/20 font-medium text-white' : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'}`}>
+          <Siren size={14} aria-hidden="true" /> War Room
+          {activeWarCount > 0 && <span className="rounded-full bg-rose-500/20 px-1.5 text-[10.5px] text-rose-200">{activeWarCount}</span>}
+        </button>
+        <span className="ml-auto hidden items-center gap-1.5 text-[10.5px] text-slate-500 sm:flex">
+          <Lock size={11} aria-hidden="true" />
+          {mode === 'war' ? 'Incident-scoped AI · actions require approval unless High-alert is armed' : 'Grounded in live records · writes need approval'}
+        </span>
+      </div>
+
+      {mode === 'chat' && (
+      <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[17rem_minmax(0,1fr)] xl:grid-cols-[17rem_minmax(0,1fr)_16rem]">
+        {sideOpen && <div className="fixed inset-0 z-30 bg-black/70 backdrop-blur-sm lg:hidden" onClick={() => setSideOpen(false)} aria-hidden="true" />}
+
+        <aside className={`${sideOpen ? 'fixed inset-y-0 left-0 z-40 flex w-[min(20rem,88vw)]' : 'hidden'} min-w-0 flex-col overflow-hidden rounded-xl border border-line/80 bg-surface/95 p-3 shadow-2xl lg:static lg:flex lg:h-[calc(100dvh-10.5rem)] lg:min-h-[560px] lg:shadow-none`} aria-label="Conversation history">
+          <div className="mb-2.5 flex items-center gap-2">
+            <MessageSquare size={14} className="text-accent-soft" aria-hidden="true" />
+            <h2 className="text-[13px] font-semibold text-slate-100">Conversations</h2>
+            <span className="ml-auto text-[10.5px] text-slate-500">{convs.length} thread{convs.length === 1 ? '' : 's'}</span>
+            <button className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px] lg:hidden" onClick={() => setSideOpen(false)} aria-label="Close history"><X size={13} aria-hidden="true" /></button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button className="btn min-w-0 flex-1 !min-h-[34px] text-[12px]" onClick={newChat}><Plus size={14} aria-hidden="true" /> New chat</button>
+            <button className="btn-sec !min-h-[34px] !px-2.5" aria-label="Import conversation from JSON file"
+              title="Import a previously exported chat (JSON)"
+              onClick={() => fileRef.current?.click()}><Upload size={14} aria-hidden="true" /></button>
+            <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" aria-hidden="true" tabIndex={-1}
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) importConv(f); }} />
+          </div>
+          <div className="relative mt-2">
+            <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" aria-hidden="true" />
+            <input className="input !min-h-[34px] py-1.5 pl-7 text-[12px]" placeholder="Search conversations" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search conversations" />
+          </div>
+          <div className="mt-2 min-h-0 flex-1 overflow-y-auto pr-0.5" role="list" aria-label="Conversation history">
+            {filtered.length === 0 && (
+              <div className="grid place-items-center gap-1.5 py-8 text-center">
+                <MessageSquare size={18} className="text-slate-600" aria-hidden="true" />
+                <p className="text-[12px] text-slate-500">{q.trim() ? 'No conversations match your search.' : 'No conversations yet. Start a new chat.'}</p>
+              </div>
+            )}
+            <div className="grid gap-1">
+              {filtered.map((c) => (
+                <div key={c.id} role="listitem"
+                  className={`group relative flex min-w-0 items-start gap-1 rounded-lg border px-2 py-2 transition-colors ${c.id === cid ? 'border-accent/35 bg-accent/[0.08]' : 'border-transparent hover:border-line/70 hover:bg-white/[0.025]'}`}>
+                  {c.id === cid && <span className="absolute left-0 top-2 h-[calc(100%-1rem)] w-[2px] rounded-full bg-accent-soft" aria-hidden="true" />}
+                  {editing === c.id ? (
+                    <input className="input min-w-0 flex-1 py-1 text-[12px]" value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(c.id); if (e.key === 'Escape') setEditing(null); }}
+                      onBlur={() => saveTitle(c.id)} autoFocus aria-label="Conversation title" />
+                  ) : (
+                    <button className="min-w-0 flex-1 text-left" onClick={() => loadConv(c.id)} title={c.title || c.preview}>
+                      <span className="block break-words text-[12.5px] font-medium leading-snug text-slate-100"
+                        style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                        {c.title || 'New conversation'}
+                      </span>
+                      <span className="mt-1 flex items-center gap-1.5 text-[10.5px] text-slate-500">
+                        <Clock size={10} aria-hidden="true" />
+                        {relTime(c.updated_at) || 'recently'}
+                        {Number(c.incident_id || 0) > 0 && <span className="rounded border border-rose-400/35 px-1 font-mono text-[9px] text-rose-200/90">incident #{c.incident_id}</span>}
+                        {c.preview && <span className="min-w-0 flex-1 truncate">· {c.preview}</span>}
+                      </span>
+                    </button>
+                  )}
+                  <div className="flex shrink-0 items-center gap-0.5 lg:opacity-60 lg:group-hover:opacity-100">
+                    <button className="rounded p-1 text-slate-500 hover:bg-white/5 hover:text-slate-200" aria-label={`Rename conversation ${c.title}`}
+                      onClick={() => { setEditing(c.id); setEditTitle(c.title); }}><Pencil size={11} aria-hidden="true" /></button>
+                    <button className="rounded p-1 text-slate-600 hover:bg-white/5 hover:text-red-300" aria-label={`Delete conversation ${c.title}`}
+                      onClick={() => removeConv(c.id)}><Trash2 size={11} aria-hidden="true" /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="mt-2 border-t border-line/60 pt-2 text-[10.5px] leading-snug text-slate-500">
+            Threads expire after 24h of inactivity; exported history stays readable in Reports.
+          </div>
+        </aside>
+
+        {chatPanel}
 
         <aside className="hidden min-w-0 flex-col gap-2 xl:flex xl:h-[calc(100dvh-10.5rem)] xl:min-h-[560px] xl:overflow-y-auto" aria-label="Assistant context">
           <div className="card grid min-w-0 gap-2">
@@ -632,6 +815,196 @@ export default function AIAssistant() {
           </div>
         </aside>
       </div>
+      )}
+
+      {mode === 'war' && (
+        <div className="grid min-w-0 gap-3">
+          {warNotice && (
+            <div role="status" className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/[0.07] px-3 py-2 text-[12.5px] text-emerald-200">
+              <Check size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">{warNotice}</span>
+              <button type="button" className="ml-auto shrink-0 text-slate-400 hover:text-white" onClick={() => setWarNotice('')} aria-label="Dismiss notice"><X size={13} aria-hidden="true" /></button>
+            </div>
+          )}
+          <div className="card grid min-w-0 gap-2.5 p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-rose-400/40 bg-rose-500/10 text-rose-300" aria-hidden="true"><Siren size={16} /></span>
+              <div className="min-w-0">
+                <h2 className="text-[14px] font-semibold text-slate-100">War Room</h2>
+                <div className="text-[10.5px] text-slate-500">Incident command · live telemetry · incident-scoped AI</div>
+              </div>
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                {warSettings?.high_alert ? (
+                  <span className="badge border border-red-400/60 bg-red-500/15 text-red-200"><ShieldAlert size={11} aria-hidden="true" /> High-alert armed</span>
+                ) : (
+                  <span className="badge border border-line/60 text-slate-400">Mode: {warSettings?.mode_short || warSettings?.mode || 'moderate'}</span>
+                )}
+                <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => setWarLive((v) => !v)} aria-pressed={warLive} title={warLive ? 'Pause live refresh' : 'Resume live refresh'}>
+                  {warLive ? <Pause size={12} aria-hidden="true" /> : <Play size={12} aria-hidden="true" />} {warLive ? 'Live' : 'Paused'}
+                </button>
+                <button type="button" className="btn-sec !min-h-[32px] !px-2 !py-1" onClick={() => warIncidentId && loadWarDetail(warIncidentId)} aria-label="Refresh incident"><RefreshCw size={12} aria-hidden="true" /></button>
+              </div>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+              <label className="grid min-w-0 gap-1 text-[10.5px] text-slate-500">Incident
+                <select className="input min-w-0 py-1.5 text-[12px]" value={warIncidentId ?? ''} onChange={(e) => selectWarIncident(Number(e.target.value) || null)} aria-label="Select war room incident">
+                  {warIncidents.length === 0 && <option value="">No incidents recorded</option>}
+                  {warIncidents.map((inc: any) => (
+                    <option key={inc.id} value={inc.id}>#{inc.id} · {String(inc.severity || 'medium').toUpperCase()} · {String(inc.status || 'open')} · {inc.title}</option>
+                  ))}
+                </select>
+              </label>
+              {warIncidentId != null && (
+                <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+                  <button type="button" className="btn !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={warReview} disabled={!!warBusy}>
+                    <ShieldAlert size={13} aria-hidden="true" /> {warBusy === 'review' ? 'Reviewing…' : 'Run AI review'}
+                  </button>
+                  {warDetail && warDetail.status !== 'contained' && warDetail.status !== 'resolved' && (
+                    <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => warSetStatus('contained')} disabled={!!warBusy}>Mark contained</button>
+                  )}
+                  {warDetail && warDetail.status !== 'resolved' && (
+                    <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => warSetStatus('resolved')} disabled={!!warBusy}>Resolve</button>
+                  )}
+                  {warDetail && warDetail.status === 'resolved' && (
+                    <button type="button" className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={() => warSetStatus('open')} disabled={!!warBusy}>Reopen</button>
+                  )}
+                </div>
+              )}
+            </div>
+            {warDetail && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                {(() => { const sev = String(warDetail.severity || 'medium').toLowerCase(); const tone = WAR_SEV_TONE[sev] || '#94a3b8'; return (
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="badge" style={{ background: tone + '20', color: tone, border: `1px solid ${tone}55` }}>{sev}</span>
+                    <Badge text={String(warDetail.status || 'open')} />
+                  </span>
+                ); })()}
+                <span>Commander: <span className="text-slate-300">{warDetail.commander || 'unassigned'}</span></span>
+                <span>{warDetail.affected_hosts?.length ? <>Hosts: <span className="font-mono text-slate-300">{warDetail.affected_hosts.join(', ')}</span></> : 'No hosts identified'}</span>
+                <span>{warDetail.ai_events?.length ?? 0} event(s) · {warDetail.events?.length ?? 0} timeline entr{(warDetail.events?.length ?? 0) === 1 ? 'y' : 'ies'}</span>
+                <span className="ml-auto">{warUpdatedAt ? `Updated ${new Date(warUpdatedAt).toLocaleTimeString()}` : ''}{warLive ? ' · auto-refresh 5s' : ' · paused'}</span>
+              </div>
+            )}
+          </div>
+
+          {warIncidents.length === 0 && !warLoading ? (
+            <div className="card grid place-items-center gap-2 py-10 text-center">
+              <Siren size={22} className="text-slate-600" aria-hidden="true" />
+              <p className="text-[13px] text-slate-300">No incidents recorded yet.</p>
+              <p className="max-w-[30rem] text-[11.5px] text-slate-500">Incidents are created automatically when AiDR rules match. Once an incident exists it appears here with live telemetry and incident-scoped AI chat.</p>
+              <Link to="/incidents" className="text-[12px] text-accent-soft hover:underline">Open Incident Response</Link>
+            </div>
+          ) : warLoading && !warDetail ? (
+            <div className="card grid place-items-center gap-2 py-10 text-[12.5px] text-slate-400"><Loader2 size={18} className="animate-spin text-accent-soft" aria-hidden="true" /> Loading incident telemetry…</div>
+          ) : (
+            <div className="grid min-w-0 items-start gap-3 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.15fr)]">
+              <div className="grid min-w-0 gap-3">
+                <div className="card grid min-w-0 gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Activity size={14} className="text-accent-soft" aria-hidden="true" />
+                    <h3 className="text-[13px] font-semibold text-slate-100">Live battleground</h3>
+                    <span className="ml-auto text-[10.5px] text-slate-500">{warDetail?.ai_events?.length ?? 0} correlated event(s)</span>
+                  </div>
+                  {warDetail?.reviews?.[0] ? (
+                    <div className="rounded-lg border border-line/60 bg-white/[0.02] p-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
+                        <span className="font-semibold uppercase tracking-wide text-slate-400">AI triage</span>
+                        <span className="font-mono">{warDetail.reviews[0].model}</span>
+                        <span>confidence {Math.round((warDetail.reviews[0].confidence ?? 0) * 100)}%</span>
+                        {(warDetail.reviews[0].mitre_techniques ?? []).slice(0, 5).map((mv: string) => <span key={mv} className="badge border border-violet-400/30 bg-violet-400/10 text-violet-200">{mv}</span>)}
+                      </div>
+                      <p className="mt-1.5 text-[12px] leading-relaxed text-slate-200">{warDetail.reviews[0].summary}</p>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-amber-400/25 bg-amber-400/[0.04] px-2.5 py-2 text-[11.5px] text-amber-200/85">No AI review yet. Use <b>Run AI review</b> above to triage this incident and propose actions.</div>
+                  )}
+                  <div>
+                    <div className="mb-1.5 flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-wide text-slate-500"><FileSearch size={12} aria-hidden="true" /> Recent events</div>
+                    {(warDetail?.ai_events ?? []).length === 0 && <div className="text-[12px] text-slate-500">No correlated security events yet.</div>}
+                    <div className="grid max-h-[260px] gap-1 overflow-y-auto pr-0.5">
+                      {(warDetail?.ai_events ?? []).map((ev: any) => {
+                        const tone = WAR_SEV_TONE[String(ev.severity || 'info').toLowerCase()] || '#94a3b8';
+                        return (
+                          <div key={ev.id} className="grid min-w-0 gap-0.5 rounded-md border border-line/50 bg-white/[0.015] px-2 py-1.5 text-[11px]">
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              <span className="badge shrink-0" style={{ background: tone + '1f', color: tone, border: `1px solid ${tone}4d` }}>{ev.severity || 'info'}</span>
+                              <span className="font-mono text-[10.5px] text-slate-500">{ev.ts ? new Date(ev.ts * 1000).toLocaleTimeString() : ''}</span>
+                              <span className="font-mono text-[10.5px] text-accent-soft">{ev.action || ev.category}</span>
+                              <span className="text-[10.5px] text-slate-500">{ev.hostname || ev.source}</span>
+                              {ev.src_ip && <span className="font-mono text-[10.5px] text-slate-400">{ev.src_ip}</span>}
+                            </div>
+                            <div className="min-w-0 break-words text-slate-300">{(ev.message || '').slice(0, 320)}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="mb-1.5 flex items-center gap-2 text-[10.5px] font-semibold uppercase tracking-wide text-slate-500"><Clock size={12} aria-hidden="true" /> Timeline</div>
+                    {(warDetail?.events ?? []).length === 0 && <div className="text-[12px] text-slate-500">No timeline entries yet.</div>}
+                    <div className="grid max-h-[170px] gap-1 overflow-y-auto pr-0.5">
+                      {[...(warDetail?.events ?? [])].slice(-8).reverse().map((ev: any) => (
+                        <div key={ev.id} className="flex min-w-0 items-baseline gap-2 rounded border border-line/40 px-2 py-1 text-[11px]">
+                          <Badge text={String(ev.kind)} />
+                          <span className="min-w-0 flex-1 break-words text-slate-300">{ev.detail}</span>
+                          <span className="shrink-0 text-[10px] text-slate-600">{ev.ts ? new Date(ev.ts * 1000).toLocaleTimeString() : ''}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="card grid min-w-0 gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ShieldAlert size={14} className="text-accent-soft" aria-hidden="true" />
+                    <h3 className="text-[13px] font-semibold text-slate-100">Response actions</h3>
+                    <span className="ml-auto text-[10.5px] text-slate-500">
+                      {(warDetail?.actions ?? []).filter((a: any) => a.status === 'pending_approval').length} pending
+                    </span>
+                  </div>
+                  {(warDetail?.actions ?? []).filter((a: any) => a.status === 'pending_approval').length === 0 && (
+                    <div className="rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[11.5px] text-slate-500">No actions awaiting approval. Ask the War Room AI to draft a containment plan or run AI review.</div>
+                  )}
+                  {(warDetail?.actions ?? []).filter((a: any) => a.status === 'pending_approval').map((a: any) => (
+                    <div key={a.id} className="grid min-w-0 gap-1.5 rounded-lg border border-amber-400/30 bg-amber-400/[0.04] px-2.5 py-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11.5px]">
+                        <span className="font-mono text-[10.5px] text-slate-500">#{a.id}</span>
+                        <span className="badge border border-line/60 font-mono text-[10.5px] text-slate-200">{a.action_type}</span>
+                        <span className="min-w-0 flex-1 break-all font-mono text-slate-100">{a.target}</span>
+                        <span className="badge border border-line/60 text-[10px] text-slate-400">{a.mode === 'ai' ? 'AI suggested' : a.requested_by || 'manual'}</span>
+                      </div>
+                      {a.reason && <div className="break-words text-[11px] text-slate-400">{a.reason}</div>}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button type="button" className="btn !min-h-[30px] !px-2.5 !py-1 text-[11px]" disabled={!!warBusy} onClick={() => warActionOp(a.id, 'approve')}><Check size={12} aria-hidden="true" /> {warBusy === `approve-${a.id}` ? 'Approving…' : 'Approve & execute'}</button>
+                        <button type="button" className="btn-sec !min-h-[30px] !px-2.5 !py-1 text-[11px]" disabled={!!warBusy} onClick={() => warActionOp(a.id, 'reject')}><X size={12} aria-hidden="true" /> {warBusy === `reject-${a.id}` ? 'Rejecting…' : 'Reject'}</button>
+                      </div>
+                    </div>
+                  ))}
+                  {(warDetail?.actions ?? []).filter((a: any) => a.status !== 'pending_approval').length > 0 && (
+                    <div className="grid gap-1 border-t border-line/60 pt-2">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">Action history</div>
+                      {(warDetail?.actions ?? []).filter((a: any) => a.status !== 'pending_approval').slice(0, 10).map((a: any) => (
+                        <div key={a.id} className="flex min-w-0 flex-wrap items-center gap-1.5 rounded border border-line/50 px-2 py-1.5 text-[11px]">
+                          <span className="font-mono text-[10.5px] text-slate-500">#{a.id}</span>
+                          <span className="font-mono text-slate-200">{a.action_type}</span>
+                          <span className="min-w-0 flex-1 break-all font-mono text-slate-300">{a.target}</span>
+                          <Badge text={String(a.status).replace(/_/g, ' ')} />
+                          {a.status === 'succeeded' && a.reversible && (
+                            <button type="button" className="btn-sec !min-h-[26px] !px-2 !py-0.5 text-[10.5px]" disabled={!!warBusy} onClick={() => warActionOp(a.id, 'revert')}><Unlock size={11} aria-hidden="true" /> Revert</button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="text-[10.5px] leading-snug text-slate-500">Actions execute through the linked AVDS agent as signed jobs. Approvals and reverts are audited; High-alert mode can auto-execute eligible actions.</div>
+                </div>
+              </div>
+              {chatPanel}
+            </div>
+          )}
+        </div>
+      )}
+
     </Page>
   );
 }

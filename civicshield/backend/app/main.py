@@ -2044,6 +2044,14 @@ def _tool_list_incidents(db: Session, args: dict) -> dict:
                            "event_count": int(getattr(i, "event_count", 0) or 0)} for i in items]}
 
 
+def _loads_json(raw: Any, default: Any = None) -> Any:
+    try:
+        value = json.loads(raw) if raw else default
+        return value if value is not None else default
+    except (ValueError, TypeError):
+        return default
+
+
 def _tool_incident_details(db: Session, args: dict) -> dict:
     try:
         iid = int(str(args.get("id", "")).strip().strip("#"))
@@ -2056,6 +2064,8 @@ def _tool_incident_details(db: Session, args: dict) -> dict:
     from app.aidr.models import AiDRReview, ResponseAction, SecurityEvent
     ai_events = (db.query(SecurityEvent).filter(SecurityEvent.incident_id == iid)
                  .order_by(SecurityEvent.ts.desc()).limit(10).all())
+    total_ai_events = (db.query(func.count(SecurityEvent.id))
+                       .filter(SecurityEvent.incident_id == iid).scalar() or 0)
     reviews = (db.query(AiDRReview).filter(AiDRReview.incident_id == iid)
                .order_by(AiDRReview.id.desc()).limit(2).all())
     actions = (db.query(ResponseAction).filter(ResponseAction.incident_id == iid)
@@ -2070,13 +2080,16 @@ def _tool_incident_details(db: Session, args: dict) -> dict:
                          "affected_hosts": _incident_hosts_for(db, [iid]).get(iid, [])},
             "events": len(events),
             "recent": [{"kind": e.kind, "detail": (e.detail or "")[:200]} for e in events[-5:]],
-            "security_events": len(ai_events),
+            "security_events": int(total_ai_events),
             "security_event_sample": [
                 {"ts": e.ts, "severity": e.severity, "source": e.source, "action": e.action,
                  "hostname": e.hostname, "message": (e.message or "")[:180]} for e in ai_events[:5]],
             "ai_reviews": [
                 {"model": r.model, "severity": r.severity, "confidence": r.confidence,
-                 "summary": (r.summary or "")[:300]} for r in reviews],
+                 "summary": (r.summary or "")[:600],
+                 "mitre_techniques": (lambda raw: raw if isinstance(raw, list) else [])(_loads_json(r.mitre_json, [])),
+                 "next_steps": (lambda raw: raw if isinstance(raw, list) else [])(_loads_json(r.next_steps_json, [])),
+                 "recommended_actions": (lambda raw: raw if isinstance(raw, list) else [])(_loads_json(r.actions_json, []))} for r in reviews],
             "actions": [
                 {"id": a.id, "action_type": a.action_type, "target": a.target,
                  "status": a.status, "mode": a.mode} for a in actions]}
@@ -3323,13 +3336,127 @@ def _assist_polish(question: str, context_answer: str) -> tuple[str, str]:
     return res.text, res.model_used
 
 
+def _assist_war_room_route(db: Session, inc: Incident, text: str,
+                           actor: str) -> dict | None:
+    """Incident-scoped answer for War Room conversations (Phase 1)."""
+    low = (text or "").strip().lower()
+    if not low:
+        return None
+    # Let generic non-incident questions delegate to the normal router.
+    if re.search(r"\bcve-\d|top epss|outdated (os|operating)|attack path|recovery|"
+                 r"what can you (do|help)|capabilit|recommend .*tool|overview of my environment", low):
+        return None
+    # "run AI review" / "triage this incident" becomes an approval task.
+    if re.search(r"\b(review|triage|analy[sz]e)\b", low) and not re.search(r"what happened|summary|summari[sz]e", low):
+        return {"kind": "propose",
+                "answer": f"I'll run AI triage on incident #{inc.id} ({inc.title}) and update its review with evidence and recommended actions. Approve to start it.",
+                "refs": {"incident_id": inc.id},
+                "task": {"type": "review_incident", "args": {"incident_id": inc.id},
+                         "summary": f"Run AI review on incident #{inc.id}",
+                         "impact": _ASSIST_WRITE_TOOLS["review_incident"]["impact"]}}
+    try:
+        d = _tool_incident_details(db, {"id": inc.id})
+    except Exception:  # noqa: BLE001
+        return None
+    i = d["incident"]
+    hosts = i.get("affected_hosts") or []
+    sample = d.get("security_event_sample") or []
+    reviews = d.get("ai_reviews") or []
+    actions = d.get("actions") or []
+    pending = [a for a in actions if a.get("status") == "pending_approval"]
+    lines: List[str] = []
+    if re.search(r"what happened|timeline|evidence|explain|brief|history|events", low):
+        lines.append(f"Incident #{i['id']}: {i['title']} [{i['severity']}, {i['status']}].")
+        lines.append(f"Affected hosts: {', '.join(hosts) if hosts else 'none identified'}. "
+                     f"{d.get('security_events', 0)} correlated security event(s), "
+                     f"{d.get('events', 0)} timeline entr{'y' if d.get('events') == 1 else 'ies'}.")
+        if sample:
+            lines.append("Recent evidence:")
+            for ev in sample[:5]:
+                lines.append(f"- [{ev.get('severity')}] {ev.get('source')} {ev.get('action') or ev.get('category')} "
+                             f"on {ev.get('hostname') or 'host'}: {(ev.get('message') or '')[:220]}")
+        if d.get("recent"):
+            lines.append("Latest timeline:")
+            for ev in d["recent"][:5]:
+                lines.append(f"- {ev.get('kind')}: {(ev.get('detail') or '')[:220]}")
+        if reviews:
+            r = reviews[0]
+            lines.append(f"Latest AI review ({r.get('model')}, confidence {round((r.get('confidence') or 0) * 100)}%): "
+                         f"{(r.get('summary') or '').strip()[:500]}")
+    elif re.search(r"contain|next|what should|what do|first|safe|isolate|block|lateral|stop|plan|recommend|response action", low):
+        lines.append(f"Containment view for incident #{i['id']} — {i['title']} [{i['severity']}, {i['status']}].")
+        if hosts:
+            lines.append(f"Prioritise affected host(s): {', '.join(hosts)}. Verify scope before isolating broadly.")
+        if reviews:
+            r = reviews[0]
+            lines.append(f"Latest AI triage: {(r.get('summary') or '').strip()[:400]}")
+            if r.get("next_steps"):
+                lines.append("Recommended next steps from the latest review:")
+                for step in r["next_steps"][:5]:
+                    lines.append(f"- {step}")
+        if pending:
+            lines.append(f"{len(pending)} action(s) await operator approval: ")
+            for a in pending[:5]:
+                lines.append(f"- #{a['id']} {a['action_type']} {a['target']} ({a['status']})")
+            lines.append("Approve or reject them in the War Room action console; nothing runs without approval unless high-alert mode is armed.")
+        else:
+            lines.append("No response actions are pending approval. Suggested actions from the review or evidence can be proposed from the action console.")
+        if sample:
+            ip = next((ev.get("src_ip") for ev in sample if ev.get("src_ip")), "")
+            if ip:
+                lines.append(f"External source observed in evidence: {ip} — consider blocking at the host firewall after confirming scope.")
+    elif re.search(r"host|affected|asset|which machine|target", low):
+        lines.append(f"Affected host(s) for incident #{i['id']}: {', '.join(hosts) if hosts else 'none identified yet'}.")
+        if sample:
+            lines.append("Evidence sources:")
+            for ev in sample[:6]:
+                lines.append(f"- {ev.get('hostname') or 'unknown'} · {ev.get('source')} · {ev.get('action') or ev.get('category')} · "
+                             f"{(ev.get('message') or '')[:160]}")
+    elif re.search(r"review|summary|summari[sz]e|status|update|handoff", low):
+        lines.append(f"Incident #{i['id']}: {i['title']} — severity {i['severity']}, status {i['status']}, "
+                     f"AI review {i.get('ai_status') or 'pending'}.")
+        lines.append(f"Commander: {i.get('commander') or 'unassigned'} · affected hosts: "
+                     f"{', '.join(hosts) if hosts else 'none identified'} · "
+                     f"{d.get('security_events', 0)} correlated event(s) · {len(actions)} response action(s).")
+        if reviews:
+            r = reviews[0]
+            lines.append(f"AI summary ({r.get('model')}, severity {r.get('severity')}, confidence "
+                         f"{round((r.get('confidence') or 0) * 100)}%): {(r.get('summary') or '').strip()[:600]}")
+        if pending:
+            lines.append(f"Pending approvals: " + "; ".join(f"#{a['id']} {a['action_type']} {a['target']}" for a in pending[:5]) + ".")
+        if sample:
+            lines.append(f"Latest evidence: [{sample[0].get('severity')}] {sample[0].get('source')} "
+                         f"{sample[0].get('action') or sample[0].get('category')} on {sample[0].get('hostname') or 'host'} — "
+                         f"{(sample[0].get('message') or '')[:240]}")
+        if not reviews:
+            lines.append("No AI review has run yet — use Run AI review in the War Room command bar or ask me to run AI review.")
+    else:
+        lines.append(f"War Room context — incident #{i['id']}: {i['title']} [{i['severity']}, {i['status']}].")
+        lines.append(f"Affected hosts: {', '.join(hosts) if hosts else 'none identified'}; "
+                     f"{d.get('security_events', 0)} correlated event(s); {len(pending)} pending action(s).")
+        if reviews:
+            lines.append(f"AI review summary: {(reviews[0].get('summary') or '').strip()[:350]}")
+        if sample:
+            lines.append(f"Latest evidence: {(sample[0].get('message') or sample[0].get('action') or '')[:240]}")
+        lines.append("Ask: what happened, which hosts are affected, what should we do first, or summarize for handoff.")
+    return {"kind": "answer", "answer": "\n".join(lines),
+            "refs": {"incident_id": i["id"], "hosts": hosts}}
+
+
 def _assist_answer(db: Session, conv: Conversation, user_text: str,
                    actor: str) -> tuple[str, dict | None, dict, str, list]:
     """Run the router, create a pending task when proposed, return
     (answer_text, task_row_or_None, refs, engine, followups). Enforces role
     gates on write tools. Engine is the live model id, 'fallback', or
     'policy' for role denials."""
-    route = _assist_route(db, conv, user_text)
+    route = None
+    bound_incident = int(getattr(conv, "incident_id", 0) or 0)
+    if bound_incident:
+        inc = db.query(Incident).filter(Incident.id == bound_incident).first()
+        if inc is not None:
+            route = _assist_war_room_route(db, inc, user_text, actor)
+    if route is None:
+        route = _assist_route(db, conv, user_text)
     task_row = None
     if route.get("kind") == "propose":
         proposal = route["task"]
@@ -3360,6 +3487,7 @@ def _assist_answer(db: Session, conv: Conversation, user_text: str,
 
 class AIConversationIn(BaseModel):
     title: str = Field(default="", max_length=120)
+    incident_id: int | None = None
 
 
 class AIMessageIn(BaseModel):
@@ -3379,6 +3507,7 @@ def _assist_conv_out(db: Session, conv: Conversation) -> dict:
             .order_by(ChatMessage.id.desc()).first())
     return {"id": conv.id, "title": conv.title, "updated_at": conv.updated_at,
             "preview": ((last.content if last else "")[:120]),
+            "incident_id": int(getattr(conv, "incident_id", 0) or 0),
             "expired": _assist_expired(conv),
             "expires_at": (conv.updated_at or 0) + _ASSIST_TTL_SECONDS}
 
@@ -3456,7 +3585,11 @@ def api_ai_conv_create(body: AIConversationIn | None = None,
                        authorization: str | None = Header(default=None),
                        x_role: str | None = Header(default=None)):
     user = _assist_actor(authorization, x_role)
-    conv = Conversation(user_id=user, title=(body.title if body and body.title else "New conversation")[:120])
+    inc_id = int(body.incident_id or 0) if body and body.incident_id else 0
+    if inc_id and db.get(Incident, inc_id) is None:
+        raise HTTPException(404, "incident not found")
+    conv = Conversation(user_id=user, title=(body.title if body and body.title else "New conversation")[:120],
+                        incident_id=inc_id)
     db.add(conv)
     db.commit()
     db.refresh(conv)
@@ -3481,6 +3614,7 @@ def api_ai_conv_get(cid: int, db: Session = Depends(get_db),
     msgs = (db.query(ChatMessage).filter(ChatMessage.conversation_id == cid)
             .order_by(ChatMessage.id).all())
     return {"id": conv.id, "title": conv.title, "updated_at": conv.updated_at,
+            "incident_id": int(getattr(conv, "incident_id", 0) or 0),
             "expired": _assist_expired(conv),
             "messages": [{"id": m.id, "role": m.role, "content": m.content,
                           "meta": json.loads(m.meta_json or "{}")} for m in msgs]}
