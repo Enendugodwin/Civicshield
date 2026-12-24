@@ -6,6 +6,14 @@ import { Badge, Empty, Err, Page } from '../components/ui';
 
 const OPEN = new Set(['open', 'acknowledged', 'investigating']);
 
+function findingSubject(detail: unknown): string {
+  const text = String(detail ?? '').trim();
+  if (!text) return '';
+  const cut = text.search(/\.(?:\s|$)/);
+  const subject = cut > 0 ? text.slice(0, cut) : text;
+  return subject.trim().slice(0, 200);
+}
+
 export default function Remediation() {
   const [params] = useSearchParams();
   const [fid, setFid] = useState(params.get('finding') ?? '');
@@ -119,8 +127,7 @@ export default function Remediation() {
 
   const payload = plan?.payload ?? {};
   return (
-    <Page title="Remediation" crumb="CivicShield / Security Workflow / Remediation"
-      actions={<span className="text-[11px] text-slate-500">Advisory / simulated only — never touches production</span>}>
+    <Page title="Remediation" crumb="CivicShield / Security Workflow / Remediation">
       {err && <Err msg={err} />}
       <div className="card grid grid-cols-1 gap-2">
         <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end">
@@ -145,7 +152,7 @@ export default function Remediation() {
             <Badge text={String(selected.priority ?? selected.severity ?? 'unknown')} />
             <span className="font-mono">{selected.rule_id}</span>
             <span>· {assetName(selected.asset_id)}</span>
-            <span className="min-w-0 flex-1 truncate" title={selected.detail}>{selected.detail}</span>
+            <span className="min-w-0 flex-1 truncate" title={selected.detail}>{findingSubject(selected.detail)}</span>
           </div>
         ) : !loading && (
           <Empty msg="No open findings. Run an assessment to generate findings first." />
