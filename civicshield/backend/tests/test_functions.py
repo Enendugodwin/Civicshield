@@ -102,7 +102,7 @@ def test_incident_summary_and_posture_report():
     assert "missing_evidence" in s and "never invented" in s["note"]
     assert client.post("/api/incidents/999999/summary", json={}).status_code == 404
     posture = client.get("/api/reports/posture").json()
-    assert posture["report"] == "executive-posture" and posture["simulated"] is True
+    assert posture["report"] == "executive-posture" and posture["simulated"] is False
     assert posture["findings_total"] > 0 and len(posture["top_risks"]) <= 5
     assert "generated_at" in posture and "limitations" in posture
 

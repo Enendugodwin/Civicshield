@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily CivicShield automated backup
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=CivicShield automated database and data-volume backup
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/civicshield-backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6

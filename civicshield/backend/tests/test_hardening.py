@@ -63,12 +63,17 @@ def test_self_links_rejected_for_every_relation():
 
 def test_reset_is_admin_only():
     seed("a")
+    demo_op = {**OP, "X-Tenant": "demo"}
+    demo_viewer = {**VIEWER, "X-Tenant": "demo"}
+    demo_admin = {**ADMIN, "X-Tenant": "demo"}
     assert client.post("/api/demo/reset", json={"env": "a"},
-                       headers=OP).status_code == 403
+                       headers=demo_op).status_code == 403
     assert client.post("/api/demo/reset", json={"env": "a"},
-                       headers=VIEWER).status_code == 403
-    ok = client.post("/api/demo/reset", json={"env": "a"}, headers=ADMIN)
+                       headers=demo_viewer).status_code == 403
+    ok = client.post("/api/demo/reset", json={"env": "a"}, headers=demo_admin)
     assert ok.status_code == 200 and ok.json()["env"] == "a"
+    # live environment reset is blocked even for admin
+    assert client.post("/api/demo/reset", json={"env": "a"}, headers=ADMIN).status_code == 403
 
 
 def test_viewer_cannot_mutate_or_approve():

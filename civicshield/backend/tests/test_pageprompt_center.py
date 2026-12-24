@@ -84,7 +84,7 @@ def test_threats_report_json_csv_and_escape():
     r = client.get("/api/reports/threats?format=csv")
     assert r.status_code == 200 and "text/csv" in r.headers["content-type"]
     lines = r.text.splitlines()
-    assert lines[0].startswith("advisory_id,title,severity")
+    assert lines[0].startswith("advisory_id,source,title,severity")
     assert len(lines) > 1  # seeded software matches bundled advisories
 
 

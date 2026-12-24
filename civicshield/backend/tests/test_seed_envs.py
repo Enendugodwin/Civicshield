@@ -1,4 +1,4 @@
-"""Phase 7: environments B/C seeding, reset policy, determinism."""
+﻿"""Phase 7: environments B/C seeding, reset policy, determinism."""
 from fastapi.testclient import TestClient
 
 from app import detection
@@ -17,8 +17,8 @@ def _hostnames():
 
 def test_env_a_unchanged_default():
     out = seed()
-    assert out["env"] == "a" and out["assets"] == 13 and out["services"] == 3
-    assert out["relationships"] == 23
+    assert out["env"] == "a" and out["assets"] == 13 and out["services"] == 2
+    assert out["relationships"] == 21
     assert "rtr-edge01" in _hostnames()
 
 
@@ -52,12 +52,18 @@ def test_env_c_shape_and_seeded_weakness():
 
 
 def test_reset_requires_admin_and_validates_env():
-    assert client.post("/api/demo/reset", json={}, headers=VIEWER).status_code == 403
-    assert client.post("/api/demo/reset", json={}).status_code == 403
-    bad = client.post("/api/demo/reset", json={"env": "zzz"}, headers=ADMIN)
+    demo_viewer = {**VIEWER, "X-Tenant": "demo"}
+    demo_admin = {**ADMIN, "X-Tenant": "demo"}
+    demo_anon = {"X-Tenant": "demo"}
+    assert client.post("/api/demo/reset", json={}, headers=demo_viewer).status_code == 403
+    assert client.post("/api/demo/reset", json={}, headers=demo_anon).status_code == 403
+    bad = client.post("/api/demo/reset", json={"env": "zzz"}, headers=demo_admin)
     assert bad.status_code == 422
-    ok = client.post("/api/demo/reset", json={"env": "b"}, headers=ADMIN)
+    ok = client.post("/api/demo/reset", json={"env": "b"}, headers=demo_admin)
     assert ok.status_code == 200 and ok.json()["env"] == "b"
     assert "web-pub01" in _hostnames()
-    back = client.post("/api/demo/reset", json={"env": "a"}, headers=ADMIN)
+    back = client.post("/api/demo/reset", json={"env": "a"}, headers=demo_admin)
     assert back.json()["env"] == "a" and back.json()["assets"] == 13
+    # live tenant must never be reset by demo endpoint
+    assert client.post("/api/demo/reset", json={"env": "a"}, headers=ADMIN).status_code == 403
+

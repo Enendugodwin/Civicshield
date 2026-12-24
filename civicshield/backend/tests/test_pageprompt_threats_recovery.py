@@ -13,7 +13,7 @@ def test_threat_exposure_shape():
     r = client.get("/api/threats/exposure")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["source"] == "bundled" and body["snapshot"]
+    assert "OSV.dev" in body["source"] and body["snapshot"]
     assert body["advisories"], "bundled advisory catalog must not be empty"
     assets = {str(a["id"]) for a in client.get("/api/assets").json()}
     for adv in body["advisories"]:
