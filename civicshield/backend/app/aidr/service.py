@@ -1284,13 +1284,33 @@ def create_response_action(db: Session, actor: str, *, action_type: str, target:
                            auto_approve: bool = False) -> ResponseAction:
     if action_type not in _ALL_ACTIONS:
         raise HTTPException(422, f"unsupported action_type: {action_type}")
+    inc = None
+    if incident_id:
+        inc = db.get(Incident, int(incident_id))
+        if inc is None:
+            raise HTTPException(404, "incident not found")
+    # Suggesting an action from an incident needs only incident_id: derive the
+    # host/agent from linked AiDR events or linked findings so the UI stays simple.
+    if incident_id and not agent_id and not asset_id:
+        ev = (db.query(SecurityEvent)
+              .filter(SecurityEvent.incident_id == int(incident_id),
+                      or_(SecurityEvent.agent_id != "", SecurityEvent.asset_id != ""))
+              .order_by(SecurityEvent.ts.desc()).first())
+        if ev is not None:
+            agent_id = ev.agent_id or ""
+            asset_id = ev.asset_id or ""
+        if not agent_id and not asset_id:
+            link = (db.query(IncidentFindingLink)
+                    .filter(IncidentFindingLink.incident_id == int(incident_id)).first())
+            if link is not None:
+                finding = db.get(Finding, link.finding_id)
+                if finding is not None and finding.asset_id:
+                    asset_id = str(finding.asset_id)
     if asset_id and not agent_id:
         asset_id, agent_id, _ = _resolve_context(db, "", str(asset_id))
     agent = _agent_for_action(db, agent_id, asset_id)
     if not asset_id:
         asset_id, _, _ = _resolve_context(db, agent.id, "")
-    if incident_id and db.get(Incident, int(incident_id)) is None:
-        raise HTTPException(404, "incident not found")
     row = _create_action_row(db, action_type=action_type, target=target, agent_id=agent.id,
                              asset_id=asset_id or "", incident_id=incident_id, event_id=event_id,
                              params=params, reason=reason, mode=mode, actor=actor, dedupe=False)
