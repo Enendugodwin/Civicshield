@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bot, ChevronDown, Network, ScanSearch, Wrench } from 'lucide-react';
 import { api } from '../api';
@@ -24,11 +24,36 @@ export default function Findings() {
   const [notice, setNotice] = useState('');
   const [checking, setChecking] = useState(false);
   const [view, setView] = useState<ViewMode>(() => (localStorage.getItem('cs_findings_view') === 'compact' ? 'compact' : 'expanded'));
+  const [selectedAssets, setSelectedAssets] = useState<string[]>([]);
+  const [assetMenuOpen, setAssetMenuOpen] = useState(false);
+  const assetMenuRef = useRef<HTMLDivElement | null>(null);
 
   const changeView = (next: ViewMode) => {
     setView(next);
     try { localStorage.setItem('cs_findings_view', next); } catch { /* ignore */ }
   };
+
+  useEffect(() => {
+    if (!assetMenuOpen) return;
+    const close = (e: MouseEvent) => {
+      if (assetMenuRef.current && !assetMenuRef.current.contains(e.target as Node)) setAssetMenuOpen(false);
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [assetMenuOpen]);
+  const toggleAsset = (id: string) => {
+    setSelectedAssets((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  };
+  const assetCounts = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const item of items) {
+      const key = String(item.asset_id);
+      out[key] = (out[key] ?? 0) + 1;
+    }
+    return out;
+  }, [items]);
+  const sortedAssets = useMemo(() => [...assets].sort((a, b) =>
+    String(a.name || a.hostname || '').localeCompare(String(b.name || b.hostname || ''))), [assets]);
 
   const runArchChecks = async () => {
     setErr(''); setChecking(true);
@@ -49,12 +74,13 @@ export default function Findings() {
   const sourceOf = (x: any) => x.source ?? (/^(CVE-|UBUNTU-CVE-|DEBIAN-CVE-|USN-|GHSA-|DSA-)/.test(String(x.rule_id)) ? 'vulnerability' : String(x.rule_id).startsWith('AR-') ? 'architecture' : 'configuration');
   const adviseryHref = (rid: string) => /^CVE-/.test(rid) ? `https://nvd.nist.gov/vuln/detail/${rid}` : `https://osv.dev/list?q=${encodeURIComponent(rid)}`;
   const filtered = useMemo(() => items.filter((x) =>
+    (!selectedAssets.length || selectedAssets.includes(String(x.asset_id))) &&
     (!sev || (x.priority ?? x.severity ?? '').toLowerCase() === sev) &&
     (!status || (x.status ?? '').toLowerCase() === status) &&
     (!source || sourceOf(x) === source) &&
     (!workflow || (x.workflow ?? 'open') === workflow))
-    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0)), [items, sev, status, source, workflow]);
-  useEffect(() => { setLimit(PAGE); setOpen(null); }, [sev, status, source, workflow]);
+    .sort((a, b) => (b.score ?? 0) - (a.score ?? 0)), [items, selectedAssets, sev, status, source, workflow]);
+  useEffect(() => { setLimit(PAGE); setOpen(null); }, [selectedAssets, sev, status, source, workflow]);
 
   const sel = 'input w-full sm:max-w-[175px]';
   const inspect = async (f: any) => {
@@ -130,6 +156,54 @@ export default function Findings() {
         <select className={sel} value={source} onChange={(e) => setSource(e.target.value)} aria-label="Filter by detection source">
           <option value="">All sources</option><option value="configuration">Configuration checks</option><option value="vulnerability">Known CVEs</option><option value="architecture">Architecture graph</option>
         </select>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full sm:w-auto" ref={assetMenuRef}>
+          <button type="button" className="btn-sec w-full justify-between sm:min-w-[220px]" onClick={() => setAssetMenuOpen((v) => !v)}
+            aria-expanded={assetMenuOpen} aria-haspopup="true" aria-label="Filter findings by asset">
+            <span className="truncate">
+              {selectedAssets.length === 0 ? 'All assets'
+                : selectedAssets.length === 1 ? assetName(selectedAssets[0])
+                  : `${selectedAssets.length} assets selected`}
+            </span>
+            <ChevronDown size={14} aria-hidden="true" className={`shrink-0 transition-transform ${assetMenuOpen ? 'rotate-180' : ''}`} />
+          </button>
+          {assetMenuOpen && (
+            <div className="absolute left-0 top-full z-40 mt-1 w-80 max-w-[calc(100vw-2rem)] rounded-lg border border-line bg-surface p-2 shadow-float">
+              <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">Select assets</span>
+                <button type="button" className="text-[11px] text-accent-soft hover:underline" onClick={() => setSelectedAssets([])}>Clear all</button>
+              </div>
+              <div className="max-h-64 overflow-y-auto">
+                {sortedAssets.length === 0 && <div className="px-1.5 py-2 text-[12px] text-slate-500">No assets available.</div>}
+                {sortedAssets.map((a: any) => {
+                  const id = String(a.id);
+                  const checked = selectedAssets.includes(id);
+                  return (
+                    <label key={id} className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-[12.5px] text-slate-200 hover:bg-white/[0.05]">
+                      <input type="checkbox" checked={checked} onChange={() => toggleAsset(id)} />
+                      <span className="min-w-0 flex-1 truncate">
+                        {a.name || a.hostname || `Asset ${id}`}
+                        {a.hostname && a.hostname !== a.name && <span className="ml-1.5 font-mono text-[10.5px] text-slate-500">{a.hostname}</span>}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10.5px] text-slate-500" title="Total findings">{assetCounts[id] ?? 0}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+        {selectedAssets.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {selectedAssets.map((id) => (
+              <span key={id} className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent/[0.08] px-2 py-1 text-[11.5px] text-slate-200">
+                {assetName(id)}
+                <button type="button" onClick={() => toggleAsset(id)} aria-label={`Remove ${assetName(id)} filter`} className="ml-0.5 text-slate-400 hover:text-white">×</button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {loading ? <Loading msg="Loading findings" /> : filtered.length === 0 ? <Empty msg="No findings match." /> : (

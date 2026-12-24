@@ -57,6 +57,32 @@ OSV_CACHE_SCHEMA = 5
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL = "https://api.osv.dev/v1/vulns/"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+NVD_CACHE_FILENAME = "nvd_cache.json"
+NVD_CACHE_TTL_SECONDS = 7 * 24 * 3600
+
+
+def nvd_cache_path() -> Path:
+    return default_cache_path().parent / NVD_CACHE_FILENAME
+
+
+def _load_nvd_cache() -> Dict[str, Any]:
+    try:
+        with nvd_cache_path().open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+            return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_nvd_cache(cache: Dict[str, Any]) -> None:
+    try:
+        path = nvd_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as fh:
+            json.dump(cache, fh)
+    except OSError:
+        pass
 
 _OSV_ECOSYSTEMS = {
     "maven": "Maven",
@@ -199,6 +225,17 @@ def osv_cache_stats() -> Dict[str, int]:
     return {"osv_cache_entries": len(keys), "osv_advisories": len(ids)}
 
 
+def nvd_cache_count() -> int:
+    cache = _load_nvd_cache()
+    ids = set()
+    for entry in cache.values():
+        if isinstance(entry, dict):
+            for a in entry.get("advisories") or []:
+                if isinstance(a, dict) and a.get("id"):
+                    ids.add(str(a["id"]))
+    return len(ids)
+
+
 def snapshot() -> Dict[str, Any]:
     raw = _load_raw()
     stats = osv_cache_stats()
@@ -209,6 +246,7 @@ def snapshot() -> Dict[str, Any]:
         "curated_count": len(_advisories()),
         "osv_advisories": stats["osv_advisories"],
         "osv_cache_entries": stats["osv_cache_entries"],
+        "nvd_advisories": nvd_cache_count(),
         "online_enrichment": "OSV.dev + CISA KEV",
     }
 
@@ -764,11 +802,177 @@ def cached_osv_findings(asset_id: str, evidence: Dict[str, Any]) -> List[baselin
     return findings
 
 
+def windows_nvd_profile(evidence: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """Map a Windows asset's OS name/build to an NVD CPE virtual match."""
+    if not isinstance(evidence, dict):
+        return None
+    os_name = str((evidence.get("os") or {}).get("name") or "") if isinstance(evidence.get("os"), dict) else ""
+    text = os_name.lower()
+    if "windows" not in text:
+        return None
+    m = re.search(r"(10\.0\.\d+)", os_name)
+    build = m.group(1) if m else ""
+    base = ""
+    if "2025" in text:
+        base = "cpe:2.3:o:microsoft:windows_server_2025"
+    elif "2022" in text:
+        base = "cpe:2.3:o:microsoft:windows_server_2022"
+    elif "2019" in text:
+        base = "cpe:2.3:o:microsoft:windows_server_2019"
+    elif "2016" in text:
+        base = "cpe:2.3:o:microsoft:windows_server_2016"
+    elif "windows server" in text:
+        base = "cpe:2.3:o:microsoft:windows_server"
+    elif "windows 11" in text:
+        base = "cpe:2.3:o:microsoft:windows_11"
+    elif "windows 10" in text:
+        base = "cpe:2.3:o:microsoft:windows_10"
+    else:
+        return None
+    cpe = base + (":" + build if build else "")
+    return {"key": cpe, "cpe": cpe, "os_name": os_name, "base": base}
+
+
+def _nvd_compact(row: Dict[str, Any], sev_label: str, kev_ids: Optional[set] = None) -> Optional[Dict[str, Any]]:
+    cve = row.get("cve") if isinstance(row, dict) else None
+    if not isinstance(cve, dict):
+        return None
+    cid = str(cve.get("id") or "")
+    if not cid:
+        return None
+    desc = ""
+    for d in cve.get("descriptions") or []:
+        if str(d.get("lang", "")).lower() == "en" and d.get("value"):
+            desc = str(d["value"])
+            break
+    metrics = cve.get("metrics") or {}
+    score = 0.0
+    severity = sev_label.lower()
+    for key in ("cvssMetricV40", "cvssMetricV31", "cvssMetricV30", "cvssMetricV2"):
+        rows = metrics.get(key) or []
+        if rows:
+            first = rows[0] if isinstance(rows[0], dict) else {}
+            data = first.get("cvssData") or {}
+            try:
+                score = float(data.get("baseScore") or score or 0)
+            except (TypeError, ValueError):
+                score = score or 0
+            base = data.get("baseSeverity") or first.get("baseSeverity")
+            if base:
+                severity = str(base).lower()
+            break
+    known = bool(kev_ids and cid in kev_ids)
+    if not known:
+        for curated in _advisories():
+            if curated.id == cid:
+                known = curated.known_exploited
+                break
+    return {
+        "id": cid,
+        "title": (desc or cid)[:300],
+        "product": "Windows",
+        "package": "windows",
+        "version": "",
+        "ecosystem": "nvd",
+        "severity": severity,
+        "cvss": round(score, 1),
+        "fixed": "Apply the latest Windows security updates",
+        "affected": "Windows OS build",
+        "known_exploited": known,
+        "exploit_available": known,
+        "confidence": "medium",
+        "published": str(cve.get("published") or "")[:10],
+        "source": "NVD",
+        "url": f"https://nvd.nist.gov/vuln/detail/{cid}",
+        "limitation": "NVD CPE match for this Windows OS build; confirm installed cumulative updates and patch level.",
+    }
+
+
+def nvd_sync_windows(evidence: Dict[str, Any], kev_ids: Optional[set] = None,
+                     timeout: float = 45.0) -> Tuple[List[baseline_guard.Finding], List[str], int]:
+    """Fetch real critical/high NVD CVEs for a Windows OS build and cache them."""
+    profile = windows_nvd_profile(evidence)
+    if not profile:
+        return [], [], 0
+    cache = _load_nvd_cache()
+    now = time.time()
+    entry = cache.get(profile["key"])
+    if entry and now - float(entry.get("ts", 0) or 0) < NVD_CACHE_TTL_SECONDS:
+        advisories = entry.get("advisories") or []
+        return ([], [], len(advisories))
+    advisories: List[Dict[str, Any]] = []
+    warnings: List[str] = []
+    seen = set()
+    for sev in ("CRITICAL", "HIGH"):
+        params = {
+            "virtualMatchString": profile["cpe"],
+            "cvssV3Severity": sev,
+            "resultsPerPage": "500",
+        }
+        url = NVD_API_URL + "?" + urllib.parse.urlencode(params)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "CivicShield/1.1"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"NVD API unavailable: {type(exc).__name__}")
+            continue
+        for row in body.get("vulnerabilities") or []:
+            compact = _nvd_compact(row, sev, kev_ids)
+            if compact and compact["id"] not in seen:
+                seen.add(compact["id"])
+                advisories.append(compact)
+    if advisories:
+        cache[profile["key"]] = {"ts": now, "os_name": profile["os_name"], "advisories": advisories}
+        _save_nvd_cache(cache)
+    return [], warnings, len(advisories)
+
+
+def nvd_cached_advisories(evidence: Dict[str, Any]) -> List[Dict[str, Any]]:
+    profile = windows_nvd_profile(evidence)
+    if not profile:
+        return []
+    entry = _load_nvd_cache().get(profile["key"])
+    if not entry:
+        return []
+    return list(entry.get("advisories") or [])
+
+
+def nvd_cached_findings(asset_id: str, evidence: Dict[str, Any]) -> List[baseline_guard.Finding]:
+    out = []
+    seen = set()
+    for c in nvd_cached_advisories(evidence):
+        cid = str(c.get("id") or "")
+        if not cid or cid in seen:
+            continue
+        seen.add(cid)
+        adv = Advisory(
+            id=cid, title=str(c.get("title") or cid), product="Windows",
+            aliases=(), ecosystem="nvd", affected=str(c.get("affected") or "Windows OS build"),
+            fixed=str(c.get("fixed") or "Apply the latest Windows security updates"),
+            severity=str(c.get("severity") or "medium").lower(),
+            cvss=float(c.get("cvss") or 0),
+            known_exploited=bool(c.get("known_exploited")),
+            exploit_available=bool(c.get("exploit_available")),
+            confidence=str(c.get("confidence") or "medium"),
+            published=str(c.get("published") or ""),
+            source=str(c.get("source") or "NVD"), url=str(c.get("url") or ""),
+            limitation=str(c.get("limitation") or ""),
+        )
+        out.append(VulnMatch(adv, str(c.get("os_name") or "Windows"), "", "medium",
+                             "NVD", adv.url, adv.limitation).as_finding(str(asset_id)))
+    return out
+
+
 def scan(asset_id: str, evidence: Dict[str, Any], online: bool = False) -> Tuple[List[baseline_guard.Finding], List[str]]:
     """Offline-first scan with cached + optional live OSV.dev enrichment."""
     findings = [] if osv_cache_covers(evidence) else match_evidence(asset_id, evidence)
     known = {f.rule_id for f in findings}
     for f in cached_osv_findings(asset_id, evidence):
+        if f.rule_id not in known:
+            findings.append(f)
+            known.add(f.rule_id)
+    for f in nvd_cached_findings(asset_id, evidence):
         if f.rule_id not in known:
             findings.append(f)
             known.add(f.rule_id)

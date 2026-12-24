@@ -1421,6 +1421,35 @@ def _threat_exposure_payload(db: Session) -> dict:
                      "package": c.get("package") or "", "version": c.get("version") or ""}
             if match not in entry["confirmed"]:
                 entry["confirmed"].append(match)
+        os_label = os_name or "Windows"
+        for c in vuln_intel.nvd_cached_advisories(ev):
+            aid = str(c.get("id"))
+            entry = by_id.get(aid)
+            if entry is None:
+                entry = {
+                    "id": aid, "title": c.get("title") or aid,
+                    "severity": c.get("severity") or "medium",
+                    "cvss": c.get("cvss") or 0,
+                    "known_exploited": bool(c.get("known_exploited")),
+                    "fixed": c.get("fixed") or "Apply the latest Windows security updates",
+                    "url": c.get("url") or "",
+                    "limitation": c.get("limitation") or "",
+                    "recommended_action": (
+                        "Install the latest Windows cumulative security updates and verify the OS build "
+                        "against the Microsoft Security Update Guide."),
+                    "confirmed": [], "potential": [], "unevaluated": [],
+                    "source": "NVD",
+                }
+                by_id[aid] = entry
+            else:
+                if c.get("known_exploited"):
+                    entry["known_exploited"] = True
+                if entry.get("source") == "curated":
+                    entry.setdefault("source_also", "NVD")
+            match = {"asset_id": str(a.id), "asset_name": a.name or "",
+                     "package": "Windows OS", "version": os_label}
+            if match not in entry["confirmed"]:
+                entry["confirmed"].append(match)
     advisories = list(by_id.values())
     sev_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
     advisories.sort(key=lambda x: (
@@ -1442,6 +1471,7 @@ def _threat_exposure_payload(db: Session) -> dict:
         "confirmed_matches": sum(len(a["confirmed"]) for a in advisories),
         "potential_matches": sum(len(a["potential"]) for a in advisories),
         "osv_advisories": sum(1 for a in advisories if a.get("source") == "OSV.dev" or a.get("source_also")),
+        "nvd_advisories": sum(1 for a in advisories if a.get("source") == "NVD" or a.get("source_also") == "NVD"),
         "curated_advisories": sum(1 for a in advisories if a.get("source") == "curated"),
     }
     snap = vuln_intel.snapshot()
@@ -1575,6 +1605,7 @@ def api_threat_sync_status():
             "bundled_snapshot": snap["snapshot"],
             "bundled_advisories": snap["count"],
             "osv_advisories": snap.get("osv_advisories", 0),
+            "nvd_advisories": snap.get("nvd_advisories", 0),
             "osv_cache_entries": snap.get("osv_cache_entries", 0),
             "source": snap.get("source", ""),
             "setup_note": ("Real vulnerability feeds: OSV.dev for installed OS/language packages, "
@@ -1610,12 +1641,22 @@ def api_threat_sync(db: Session = Depends(get_db),
     warnings.extend(warns)
     if kev_warn:
         warnings.append(kev_warn)
+    nvd_count = 0
+    for a in assets:
+        ev = detection._evidence(a)
+        try:
+            _nf, nwarns, ncount = vuln_intel.nvd_sync_windows(ev, kev_ids=kev_ids)
+            warnings.extend(nwarns)
+            nvd_count += int(ncount or 0)
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"NVD scan failed: {type(exc).__name__}")
     record = {
         "started_at": started, "finished_at": _time.time(),
         "assets_scanned": len(assets),
         "packages_queried": len(seen),
         "osv_findings": len(findings),
         "osv_advisories": len({f.rule_id for f in findings}),
+        "nvd_advisories": nvd_count,
         "kev_catalog": kev_info.get("catalog", ""),
         "kev_count": kev_info.get("count", 0),
         "warnings": warnings,
