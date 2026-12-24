@@ -11,7 +11,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -335,8 +335,13 @@ def api_assets(db: Session = Depends(get_db)):
                       owner=r.owner or "", criticality=r.criticality or "low") for r in rows]
 
 
-@app.get("/assets", response_model=list[AssetOut])
-def legacy_assets(db: Session = Depends(get_db)):
+@app.get("/assets")
+def legacy_assets(request: Request, db: Session = Depends(get_db)):
+    # Browser navigations to /assets must load the SPA; API clients keep JSON.
+    if "text/html" in (request.headers.get("accept") or "").lower():
+        index = _Path(__file__).resolve().parents[2] / "frontend" / "dist" / "index.html"
+        if index.is_file():
+            return FileResponse(str(index))
     return api_assets(db)
 
 

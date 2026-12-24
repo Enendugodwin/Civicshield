@@ -272,7 +272,7 @@ export default function Incidents() {
           <div className="grid gap-2">
             <div className="card grid gap-2">
               <div className="flex flex-wrap items-start gap-2">
-                <div className="min-w-0 flex-1">
+                <div className="min-w-[min(100%,20rem)] flex-1">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <span className="font-semibold text-slate-100">#{detail.id} {detail.title}</span>
                     <Badge text={String(detail.status)} />
@@ -287,7 +287,7 @@ export default function Incidents() {
                     <span>{detail.event_count ?? 0} linked event(s)</span>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex max-w-full flex-wrap items-center gap-1.5">
                   {['open', 'contained', 'resolved'].map(statusBtn)}
                   <button className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={showReport}>Report</button>
                   <button className="btn-sec !min-h-[32px] !px-2.5 !py-1 text-[11.5px]" onClick={summarize} disabled={summarizing}>{summarizing ? 'Summarizing…' : 'Summary'}</button>

@@ -559,7 +559,7 @@ export default function AiDR() {
             ))}
           </div>
           <div className="grid min-w-0 gap-3 lg:grid-cols-[1.25fr_1fr]">
-            <div className="card grid min-w-0 gap-2">
+            <div className="card grid min-w-0 content-start gap-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-[13px] font-semibold text-slate-100">Recent incidents</h3>
                 <button className="text-[11.5px] text-accent-soft hover:underline" onClick={() => setTab('incidents')}>Open incident desk</button>
@@ -580,7 +580,7 @@ export default function AiDR() {
               </div>
             </div>
             <div className="grid min-w-0 gap-3">
-              <div className="card grid min-w-0 gap-2">
+              <div className="card grid min-w-0 content-start gap-2">
                 <h3 className="text-[13px] font-semibold text-slate-100">Event volume · last 12 hours</h3>
                 <div className="flex h-24 items-end gap-1" aria-label="Hourly event volume">
                   {(overview?.hourly ?? []).map((h: any) => (
@@ -591,7 +591,7 @@ export default function AiDR() {
                 </div>
                 <div className="flex items-center justify-between text-[10px] text-slate-500"><span>-11h</span><span>now</span></div>
               </div>
-              <div className="card grid min-w-0 gap-1.5">
+              <div className="card grid min-w-0 content-start gap-1.5">
                 <h3 className="text-[13px] font-semibold text-slate-100">Severity · last 24 hours</h3>
                 {sevRows.length === 0 && <div className="text-[12px] text-slate-500">No events in the last 24 hours.</div>}
                 {sevRows.map(([sev, count]: any) => (
@@ -607,7 +607,7 @@ export default function AiDR() {
             </div>
           </div>
           <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-            <div className="card grid min-w-0 gap-2">
+            <div className="card grid min-w-0 content-start gap-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-[13px] font-semibold text-slate-100">Recent events</h3>
                 <button className="text-[11.5px] text-accent-soft hover:underline" onClick={() => setTab('events')}>Open event stream</button>
@@ -625,7 +625,7 @@ export default function AiDR() {
                 ))}
               </div>
             </div>
-            <div className="card grid min-w-0 gap-2">
+            <div className="card grid min-w-0 content-start gap-2">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-[13px] font-semibold text-slate-100">Pending response actions</h3>
                 <button className="text-[11.5px] text-accent-soft hover:underline" onClick={() => setTab('response')}>Open response desk</button>
