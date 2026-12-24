@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Palette, RefreshCcw, ShieldCheck, UserCog } from 'lucide-react';
+import { Bell, Download, Mail, MessageSquare, Palette, RefreshCcw, ShieldCheck, UserCog } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page, download } from '../components/ui';
 import { THEMES, applyTheme, getTheme, type ThemeId } from '../theme';
@@ -23,6 +23,11 @@ export default function Settings() {
   const [users, setUsers] = useState<any[]>([]);
   const [newUser, setNewUser] = useState({ username: '', password: '', role: 'viewer' });
   const [pwReset, setPwReset] = useState<Record<string, string>>({});
+  const [notif, setNotif] = useState<any>(null);
+  const [notifDenied, setNotifDenied] = useState(false);
+  const [notifEmailPw, setNotifEmailPw] = useState('');
+  const [notifSmsToken, setNotifSmsToken] = useState('');
+  const [notifResult, setNotifResult] = useState<any>(null);
   const isDemoTenant = (localStorage.getItem('cs_tenant') ?? 'live') === 'demo';
   const pickTheme = (next: ThemeId) => {
     setTheme(next);
@@ -38,7 +43,12 @@ export default function Settings() {
       api.get('/api/protection/status').catch(() => null),
       api.get('/api/governance/policies').catch(() => null),
       api.get('/api/auth/status').catch(() => null),
-    ]).then(async ([a, h, p, g, au]) => {
+      api.get('/api/notifications/settings').catch((e) => {
+        if (String(e?.message ?? e).includes('403')) setNotifDenied(true);
+        return null;
+      }),
+    ]).then(async ([a, h, p, g, au, n]) => {
+      setNotif(n);
       setAudit(a.items ?? a ?? []);
       setHealth(h);
       setProt(p);
@@ -129,6 +139,36 @@ export default function Settings() {
       const d = await api.get('/api/governance/audit-verify');
       setVerify(d);
       setNote(d.ok ? `Audit chain verified: ${d.checked} events, head ${String(d.head ?? '').slice(0, 12)}…` : `Audit chain BROKEN at event ${d.broken_at}: ${d.reason}`);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+
+  const setNotifEmail = (patch: any) => setNotif((cur: any) => (cur ? { ...cur, email: { ...cur.email, ...patch } } : cur));
+  const setNotifSms = (patch: any) => setNotif((cur: any) => (cur ? { ...cur, sms: { ...cur.sms, ...patch } } : cur));
+  const toggleNotifEvent = (key: string, value: boolean) =>
+    setNotif((cur: any) => (cur ? { ...cur, events: { ...(cur.events ?? {}), [key]: value } } : cur));
+  const saveNotif = async () => {
+    if (busy || !notif) return;
+    setErr(''); setNote(''); setBusy('notif'); setNotifResult(null);
+    try {
+      const email = { ...notif.email };
+      const sms = { ...notif.sms };
+      delete email.password_set; delete sms.auth_token_set;
+      if (notifEmailPw) email.password = notifEmailPw;
+      if (notifSmsToken) sms.auth_token = notifSmsToken;
+      const d = await api.patch('/api/notifications/settings', { email, sms, events: notif.events ?? {} });
+      setNotif(d);
+      setNotifEmailPw(''); setNotifSmsToken('');
+      setNote('Notification settings saved.');
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+  const testNotif = async (channel: 'email' | 'sms') => {
+    if (busy) return;
+    setErr(''); setNote(''); setBusy(`ntest-${channel}`); setNotifResult(null);
+    try {
+      const d: any = await api.post('/api/notifications/test', { channel });
+      setNotifResult({ channel, ...d });
+      if (d.ok) setNote(`Test ${channel} sent: ${d.detail}`);
+      else setErr(`Test ${channel} failed: ${d.detail}`);
     } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
   };
 
@@ -354,6 +394,163 @@ export default function Settings() {
             </div>
           )}
         </div>
+      </section>
+
+      <section className="grid gap-3">
+        <h2 className="text-[12px] font-semibold uppercase tracking-[0.07em] text-slate-400">Notifications</h2>
+        {notifDenied && !notif ? (
+          <div className="card text-[12.5px] text-slate-400">Email and SMS notification settings are restricted to administrators.</div>
+        ) : notif && (
+          <div className="grid items-start gap-3 lg:grid-cols-2">
+            <div className="card grid min-w-0 gap-2">
+              <div className={`${cardHead}`}>
+                <Mail size={15} className="text-slate-400" aria-hidden="true" />
+                <h2 className="text-[14px]">Email notifications</h2>
+                <span className="ml-auto"><Badge text={notif.configured?.email ? 'configured' : notif.email?.enabled ? 'incomplete' : 'off'} /></span>
+              </div>
+              <label className="flex items-center gap-2 text-[12.5px] text-slate-200">
+                <input type="checkbox" checked={!!notif.email?.enabled} onChange={(e) => setNotifEmail({ enabled: e.target.checked })} aria-label="Enable email notifications" />
+                Send notifications by email
+              </label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">SMTP host
+                  <input className="input min-w-0 py-1.5" placeholder="smtp.example.com" value={notif.email?.host ?? ''}
+                    onChange={(e) => setNotifEmail({ host: e.target.value })} aria-label="SMTP host" />
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">SMTP port
+                  <input className="input min-w-0 py-1.5" type="number" min={1} max={65535} value={notif.email?.port ?? 587}
+                    onChange={(e) => setNotifEmail({ port: Number(e.target.value) })} aria-label="SMTP port" />
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Security
+                  <select className="input min-w-0 py-1.5" value={notif.email?.security ?? 'starttls'}
+                    onChange={(e) => setNotifEmail({ security: e.target.value })} aria-label="SMTP security">
+                    <option value="starttls">STARTTLS</option>
+                    <option value="ssl">SSL/TLS</option>
+                    <option value="none">None</option>
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Username (optional)
+                  <input className="input min-w-0 py-1.5" autoComplete="username" value={notif.email?.username ?? ''}
+                    onChange={(e) => setNotifEmail({ username: e.target.value })} aria-label="SMTP username" />
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Password / app token
+                  <input className="input min-w-0 py-1.5" type="password" autoComplete="new-password"
+                    placeholder={notif.email?.password_set ? 'Saved — leave blank to keep' : 'SMTP password'}
+                    value={notifEmailPw} onChange={(e) => setNotifEmailPw(e.target.value)} aria-label="SMTP password" />
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">From address
+                  <input className="input min-w-0 py-1.5" type="email" placeholder="civicshield@example.org" value={notif.email?.from_address ?? ''}
+                    onChange={(e) => setNotifEmail({ from_address: e.target.value })} aria-label="Email from address" />
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">Recipients (comma separated)
+                  <input className="input min-w-0 py-1.5" placeholder="soc@example.org, oncall@example.org"
+                    value={Array.isArray(notif.email?.to) ? notif.email.to.join(', ') : (notif.email?.to ?? '')}
+                    onChange={(e) => setNotifEmail({ to: e.target.value })} aria-label="Email recipients" />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" className="btn-sec" onClick={() => testNotif('email')} disabled={!!busy}>
+                  {busy === 'ntest-email' ? 'Sending…' : 'Test email'}
+                </button>
+                <span className="text-[11px] text-slate-500">Test uses the last saved configuration. Passwords are never returned by the API.</span>
+              </div>
+            </div>
+
+            <div className="card grid min-w-0 gap-2">
+              <div className={`${cardHead}`}>
+                <MessageSquare size={15} className="text-slate-400" aria-hidden="true" />
+                <h2 className="text-[14px]">SMS notifications</h2>
+                <span className="ml-auto"><Badge text={notif.configured?.sms ? 'configured' : notif.sms?.enabled ? 'incomplete' : 'off'} /></span>
+              </div>
+              <label className="flex items-center gap-2 text-[12.5px] text-slate-200">
+                <input type="checkbox" checked={!!notif.sms?.enabled} onChange={(e) => setNotifSms({ enabled: e.target.checked })} aria-label="Enable SMS notifications" />
+                Send notifications by SMS
+              </label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">Provider
+                  <select className="input min-w-0 py-1.5" value={notif.sms?.provider ?? 'twilio'}
+                    onChange={(e) => setNotifSms({ provider: e.target.value })} aria-label="SMS provider">
+                    <option value="twilio">Twilio</option>
+                    <option value="webhook">Generic webhook</option>
+                  </select>
+                </label>
+                {(notif.sms?.provider ?? 'twilio') === 'twilio' ? (
+                  <>
+                    <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">Twilio Account SID
+                      <input className="input min-w-0 py-1.5" placeholder="ACxxxxxxxxxxxxxxxx" value={notif.sms?.account_sid ?? ''}
+                        onChange={(e) => setNotifSms({ account_sid: e.target.value })} aria-label="Twilio account SID" />
+                    </label>
+                    <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">Auth token
+                      <input className="input min-w-0 py-1.5" type="password" autoComplete="new-password"
+                        placeholder={notif.sms?.auth_token_set ? 'Saved — leave blank to keep' : 'Twilio auth token'}
+                        value={notifSmsToken} onChange={(e) => setNotifSmsToken(e.target.value)} aria-label="Twilio auth token" />
+                    </label>
+                    <label className="grid gap-1 text-[11.5px] text-slate-400">From number
+                      <input className="input min-w-0 py-1.5" placeholder="+15551234567" value={notif.sms?.from_number ?? ''}
+                        onChange={(e) => setNotifSms({ from_number: e.target.value })} aria-label="SMS from number" />
+                    </label>
+                    <label className="grid gap-1 text-[11.5px] text-slate-400">To numbers (comma separated)
+                      <input className="input min-w-0 py-1.5" placeholder="+15557654321"
+                        value={Array.isArray(notif.sms?.to) ? notif.sms.to.join(', ') : (notif.sms?.to ?? '')}
+                        onChange={(e) => setNotifSms({ to: e.target.value })} aria-label="SMS recipients" />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">Webhook URL
+                      <input className="input min-w-0 py-1.5" placeholder="https://gateway.example.org/sms" value={notif.sms?.webhook_url ?? ''}
+                        onChange={(e) => setNotifSms({ webhook_url: e.target.value })} aria-label="SMS webhook URL" />
+                    </label>
+                    <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">To numbers (optional payload recipients)
+                      <input className="input min-w-0 py-1.5" placeholder="+15557654321"
+                        value={Array.isArray(notif.sms?.to) ? notif.sms.to.join(', ') : (notif.sms?.to ?? '')}
+                        onChange={(e) => setNotifSms({ to: e.target.value })} aria-label="SMS recipients" />
+                    </label>
+                    <p className="text-[11px] text-slate-500 sm:col-span-2">The webhook receives a JSON POST: <span className="font-mono">{'{"to": [...], "message": "..."}'}</span></p>
+                  </>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" className="btn-sec" onClick={() => testNotif('sms')} disabled={!!busy}>
+                  {busy === 'ntest-sms' ? 'Sending…' : 'Test SMS'}
+                </button>
+                <span className="text-[11px] text-slate-500">Test uses the last saved configuration.</span>
+              </div>
+            </div>
+
+            <div className="card grid min-w-0 gap-2 lg:col-span-2">
+              <div className={`${cardHead}`}>
+                <Bell size={15} className="text-slate-400" aria-hidden="true" />
+                <h2 className="text-[14px]">Notify me when</h2>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                {[
+                  ['incident_created', 'New incident created'],
+                  ['high_critical', 'High / critical incidents'],
+                  ['pending_actions', 'Response actions awaiting approval'],
+                  ['auto_actions', 'AI auto-executed actions'],
+                ].map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[12px] text-slate-200">
+                    <input type="checkbox" checked={notif.events?.[key] !== false}
+                      onChange={(e) => toggleNotifEvent(key, e.target.checked)} aria-label={label} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn" onClick={saveNotif} disabled={busy === 'notif'}>
+                  <Bell size={13} aria-hidden="true" /> {busy === 'notif' ? 'Saving…' : 'Save notification settings'}
+                </button>
+                <span className="text-[11px] text-slate-500">Credentials are stored server-side and never returned by the API. Changes are audit-logged.</span>
+              </div>
+              {notifResult && (
+                <div role="status" className={`rounded-md border px-2.5 py-2 text-[12px] ${notifResult.ok ? 'border-emerald-500/30 bg-emerald-500/[0.06] text-emerald-200' : 'border-rose-500/30 bg-rose-500/[0.06] text-rose-200'}`}>
+                  {notifResult.channel === 'email' ? 'Email' : 'SMS'} test: {notifResult.ok ? 'sent' : 'failed'} — {notifResult.detail}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="card">

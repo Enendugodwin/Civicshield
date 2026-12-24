@@ -45,6 +45,7 @@ from app import detection, governance, protector, review, vuln_intel
 from app.detection_rules import router as detection_rules_router
 from app.governance_router import router as governance_router
 from app.protector_router import router as protector_router
+from app.notifications import router as notifications_router
 
 # Hoisted engine imports (Optimization: previously re-resolved per request,
 # growing sys.path unboundedly on every assessment/recovery call).
@@ -199,6 +200,7 @@ app.include_router(governance_router)
 from app.avds.router import router as avds_router
 app.include_router(avds_router)
 app.include_router(aidr_router)
+app.include_router(notifications_router)
 
 try:
     from app.auth_router import router as auth_router

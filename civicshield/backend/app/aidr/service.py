@@ -919,6 +919,16 @@ def _auto_approve_if_enabled(db: Session, row: Optional[ResponseAction], severit
                f"id={row.id} action={row.action_type} target={row.target} "
                f"mode={_stored_mode(db)} severity={severity}")
         db.commit()
+        try:
+            from app import notifications
+            notifications.dispatch(
+                db, "auto_action",
+                f"[CivicShield] Auto-executed {row.action_type} on {row.agent_id or 'host'}",
+                f"Action #{row.id} {row.action_type} target={row.target}\n"
+                f"Mode: {_stored_mode(db)}\nSeverity: {severity}",
+                severity=severity)
+        except Exception:  # noqa: BLE001
+            pass
     except Exception:  # noqa: BLE001 - leave pending for an operator
         try:
             db.rollback()
@@ -956,6 +966,17 @@ def _propose_for_event(db: Session, inc: Incident, ev: SecurityEvent, actor: str
                                  incident_id=inc.id, event_id=ev.id, params=params,
                                  reason=reason, mode="ai", actor=actor, dedupe=True)
         _auto_approve_if_enabled(db, row, sev, actor=actor)
+        if row is not None and row.status == "pending_approval":
+            try:
+                from app import notifications
+                notifications.dispatch(
+                    db, "pending_action",
+                    f"[CivicShield] Response action pending approval: {action_type}",
+                    f"Action #{row.id} {action_type} target={target}\n"
+                    f"Incident #{inc.id}: {inc.title}\nSeverity: {sev}\nReason: {reason}",
+                    severity=sev)
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _upsert_incident(db: Session, ev: SecurityEvent, dedupe_key: str, title: str,
@@ -982,6 +1003,21 @@ def _upsert_incident(db: Session, ev: SecurityEvent, dedupe_key: str, title: str
         _audit(db, actor, "aidr.incident.created",
                f"id={inc.id} severity={severity} key={dedupe_key} title={title[:120]}")
         created = True
+        try:
+            from app import notifications
+            host_for_msg = ev.hostname or ev.agent_id or ev.source or "unknown"
+            base_url = os.getenv("CIVICSHIELD_PUBLIC_URL", "").rstrip("/")
+            body = (f"Incident #{inc.id}: {title}\nSeverity: {severity}\n"
+                    f"Host: {host_for_msg}\nCategory: {category}\n"
+                    f"Event: {(ev.message or ev.action or '')[:600]}")
+            if base_url:
+                body += f"\n\nReview: {base_url}/incidents"
+            notifications.dispatch(
+                db, "incident_created",
+                f"[CivicShield] {str(severity).upper()} incident #{inc.id}: {title[:120]}",
+                body, severity=severity)
+        except Exception:  # noqa: BLE001
+            pass
     else:
         inc.last_event_at = now
         inc.updated_at = now
@@ -1504,6 +1540,17 @@ def review_incident(db: Session, incident_id: int, actor: str = "ai", trigger: s
                 _auto_approve_if_enabled(db, row, out_sev, actor=actor)
                 db.refresh(row)
                 created_actions.append(serialize_action(row))
+                if row.status == "pending_approval":
+                    try:
+                        from app import notifications
+                        notifications.dispatch(
+                            db, "pending_action",
+                            f"[CivicShield] Response action pending approval: {row.action_type}",
+                            f"Action #{row.id} {row.action_type} target={row.target}\n"
+                            f"Incident #{inc.id}: {inc.title}\nSeverity: {out_sev}\nReason: {reason}",
+                            severity=out_sev)
+                    except Exception:  # noqa: BLE001
+                        pass
         except Exception:  # noqa: BLE001
             continue
     review = AiDRReview(
@@ -1671,6 +1718,17 @@ def create_response_action(db: Session, actor: str, *, action_type: str, target:
     db.refresh(row)
     if auto_approve:
         row = approve_response_action(db, actor, row.id)
+    elif row.status == "pending_approval":
+        try:
+            from app import notifications
+            notifications.dispatch(
+                db, "pending_action",
+                f"[CivicShield] Response action pending approval: {row.action_type}",
+                f"Action #{row.id} {row.action_type} target={row.target}\n"
+                f"Incident #{incident_id or '-'}\nSeverity: {row.action_type}\nReason: {row.reason or reason}",
+                severity="high")
+        except Exception:  # noqa: BLE001
+            pass
     return row
 
 
