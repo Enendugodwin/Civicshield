@@ -530,6 +530,28 @@ def api_jobs(request: Request, agent_id: str = "", status: str = "", limit: int 
     return [service.serialize_job(j) for j in rows]
 
 
+class PurgeJobsIn(BaseModel):
+    statuses: List[str] = Field(default_factory=lambda: ["failed", "cancelled", "rejected"])
+
+
+@router.post("/jobs/purge")
+def api_jobs_purge(body: PurgeJobsIn, request: Request, db: Session = Depends(get_db)):
+    """Admin cleanup for stale failed/cancelled/rejected jobs (audit history is kept)."""
+    actor = _actor(request, "admin")
+    allowed = {"failed", "cancelled", "rejected"}
+    statuses = [s for s in (body.statuses or []) if s in allowed]
+    if not statuses:
+        raise HTTPException(422, "statuses must include failed, cancelled or rejected")
+    q = db.query(AVDSJob).filter(AVDSJob.status.in_(statuses))
+    count = q.count()
+    if count:
+        q.delete(synchronize_session=False)
+        db.commit()
+        service._audit(db, actor, "avds.jobs.purged",
+                       f"statuses={','.join(statuses)} count={count}")
+    return {"purged": count, "statuses": statuses}
+
+
 @router.get("/jobs/{job_id}")
 def api_job_detail(job_id: str, request: Request, db: Session = Depends(get_db)):
     _actor(request, "viewer")
@@ -687,6 +709,12 @@ async def _agent_ctx(request: Request, db: Session = Depends(get_db)):
     headers = {k.lower(): v for k, v in request.headers.items()}
     agent = service.authenticate_agent(db, request.method, request.url.path, body, headers)
     return agent, body
+
+
+@router.get("/agent/time")
+def agent_time():
+    """Unauthenticated clock reference so agents can recover from local clock drift."""
+    return {"server_time": time.time()}
 
 
 @router.post("/agent/enroll")

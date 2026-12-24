@@ -1,6 +1,7 @@
 """AiDR: YARA engine, event ingestion/correlation, AI triage fallback, actions."""
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -136,7 +137,7 @@ def test_event_ingest_correlation_and_ai_triage():
 
 
 def test_response_action_validation_and_spec():
-    assert av_spec.AGENT_VERSION == "1.1.0"
+    assert av_spec.compare_versions(av_spec.AGENT_VERSION, "1.1.0") >= 0
     assert av_spec.job_module("COLLECT_SECURITY_EVENTS") == "aidr.edr"
     assert av_spec.job_module("RESPONSE_ACTION") == "aidr.response"
     assert av_spec.job_module("FIREWALL_LIST") == "aidr.firewall"
@@ -157,3 +158,38 @@ def test_response_action_validation_and_spec():
         "action_type": "block_ip", "target": "203.0.113.9"}).status_code == 403
     assert client.get("/api/aidr/firewall", headers=VIEWER).status_code == 200
     assert client.get("/api/aidr/settings", headers=VIEWER).status_code == 200
+
+
+def test_agent_clock_skew_auto_recovery(tmp_path):
+    from avds_agent import crypto as av_crypto
+    from avds_agent.core import AVDSAgent
+    from avds_agent.platforms import SimulatedPlatform
+
+    calls = []
+    server_now = time.time() + 36000.0  # local clock is 10 hours behind
+
+    def transport(method, path, body=b"", headers=None):
+        calls.append((method, path, dict(headers or {})))
+        if path == "/api/avds/agent/time":
+            return 200, {}, json.dumps({"server_time": server_now}).encode()
+        if path.startswith("/api/avds/agent/"):
+            if len([c for c in calls if c[1] == path]) == 1:
+                return 401, {}, json.dumps({"detail": "timestamp_skew"}).encode()
+            ts = float((headers or {}).get("X-AVDS-Timestamp", "0"))
+            assert abs(ts - server_now) < 5, "retry must use corrected server time"
+            return 200, {}, json.dumps({"ok": True, "server_time": server_now}).encode()
+        return 404, {}, b"{}"
+
+    agent = AVDSAgent(tmp_path / "state", SimulatedPlatform(hostname="clock-test"),
+                      transport=transport, agent_version="1.1.1")
+    key = av_crypto.generate_private_key()
+    agent.store.write_json("identity.json", {
+        "agent_id": "agt_clocktest", "private_key_pem": av_crypto.private_key_to_pem(key).decode("ascii"),
+        "public_key": av_crypto.private_public_b64(key),
+    })
+    status, _h, content = agent._signed_request("GET", "/api/avds/agent/policy")
+    assert status == 200 and json.loads(content.decode())["ok"] is True
+    assert any(c[1] == "/api/avds/agent/time" for c in calls)
+    assert abs(agent._server_time_offset - 36000.0) < 10
+    persisted = agent.store.read_json("clock_offset.json", {})
+    assert abs(float(persisted.get("offset_seconds", 0)) - 36000.0) < 10

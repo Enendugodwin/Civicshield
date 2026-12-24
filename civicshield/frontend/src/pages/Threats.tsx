@@ -16,6 +16,9 @@ export default function Threats() {
   const [loading, setLoading] = useState(true);
   const [exposure, setExposure] = useState<any>(null);
   const [sync, setSync] = useState<any>(null);
+  const [schedule, setSchedule] = useState<any>(null);
+  const [schedHours, setSchedHours] = useState('24');
+  const [savingSched, setSavingSched] = useState(false);
   const [analyses, setAnalyses] = useState<Record<string, any>>({});
   const [analyzing, setAnalyzing] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -33,16 +36,18 @@ export default function Threats() {
 
   const load = async () => {
     try {
-      const [ind, exp, sy, rl] = await Promise.all([
+      const [ind, exp, sy, rl, sc] = await Promise.all([
         api.get('/api/threat-indicators').catch(() => []),
         api.get('/api/threats/exposure').catch(() => null),
         api.get('/api/threats/sync-status').catch(() => null),
         api.get('/api/detection/rules').catch(() => ({ rules: [] })),
+        api.get('/api/threats/schedule').catch(() => null),
       ]);
       setItems((ind as any).items ?? ind ?? []);
       setExposure(exp);
       setSync(sy);
       setRules((rl as any).rules ?? []);
+      if (sc) { setSchedule(sc); setSchedHours(String(sc.interval_hours ?? 24)); }
     } catch (e: any) {
       setErr(String(e?.message ?? e));
     } finally {
@@ -105,6 +110,16 @@ export default function Threats() {
       setForm({ value: '', kind: 'domain', confidence: 'medium', source: '' });
       load();
     } catch (e: any) { setErr(String(e)); }
+  };
+  const saveSchedule = async () => {
+    setErr(''); setNotice(''); setSavingSched(true);
+    try {
+      const d: any = await api.patch('/api/threats/schedule', { interval_hours: Number(schedHours) });
+      setSchedule(d);
+      setNotice(d.enabled
+        ? `Scheduled threat sync updated: every ${d.interval_hours} hour${d.interval_hours === 1 ? '' : 's'}.`
+        : 'Scheduled threat sync disabled.');
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setSavingSched(false); }
   };
 
   const allAdvisories: any[] = exposure?.advisories ?? [];
@@ -180,6 +195,29 @@ export default function Threats() {
             <span><span className="text-slate-500">Cached advisories: </span>{sync?.osv_advisories ?? 0}</span>
             {sync?.never_synced && <span className="text-amber-300">Run a feed scan to populate OSV.dev matches for installed packages.</span>}
             {last?.detection_run_id && <span><span className="text-slate-500">Detection run: </span>#{last.detection_run_id}</span>}
+          </div>
+
+          <div className="flex flex-wrap items-end gap-2 rounded-lg border border-line/70 bg-field/40 px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-500">Scheduled feed sync</div>
+              <div className="mt-0.5 text-[11.5px] text-slate-400">
+                {schedule?.enabled
+                  ? `Every ${schedule.interval_hours}h${schedule.next_due_at ? ` · next ${new Date(schedule.next_due_at * 1000).toLocaleString()}` : ''}`
+                  : 'Manual only'}
+                {' '}· refreshes OSV.dev, NVD and CISA KEV, then re-runs detection in the background.
+              </div>
+            </div>
+            <label className="grid gap-1 text-[11px] text-slate-500">Interval
+              <select className="input w-auto py-1.5 text-[12px]" value={schedHours} onChange={(e) => setSchedHours(e.target.value)} aria-label="Scheduled threat sync interval">
+                <option value="0">Manual only</option>
+                <option value="6">Every 6 hours</option>
+                <option value="12">Every 12 hours</option>
+                <option value="24">Every 24 hours</option>
+                <option value="72">Every 3 days</option>
+                <option value="168">Every 7 days</option>
+              </select>
+            </label>
+            <button className="btn-sec" onClick={saveSchedule} disabled={savingSched}>{savingSched ? 'Saving…' : 'Save schedule'}</button>
           </div>
 
           <div className="flex flex-wrap items-end gap-2">

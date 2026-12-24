@@ -117,6 +117,7 @@ export default function Incidents() {
                 <button className="btn-sec" onClick={showReport}>Report</button>
                 <button className="btn-sec" onClick={summarize} disabled={summarizing}>{summarizing ? 'Summarizing…' : 'AI summary'}</button>
                 <button className="btn-sec" onClick={() => download(`/api/incidents/${sel}/report`, `incident-${sel}.json`)}>Export</button>
+                <button className="btn-sec" onClick={() => download(`/api/incidents/${sel}/report?format=pdf`, `incident-${sel}.pdf`)}>PDF</button>
               </span>
             </div>
             <div className="card flex flex-col sm:flex-row gap-2">

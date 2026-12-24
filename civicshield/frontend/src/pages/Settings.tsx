@@ -19,6 +19,10 @@ export default function Settings() {
   const [verify, setVerify] = useState<any>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [theme, setTheme] = useState<ThemeId>(getTheme());
+  const [authInfo, setAuthInfo] = useState<any>(null);
+  const [users, setUsers] = useState<any[]>([]);
+  const [newUser, setNewUser] = useState({ username: '', password: '', role: 'viewer' });
+  const [pwReset, setPwReset] = useState<Record<string, string>>({});
   const isDemoTenant = (localStorage.getItem('cs_tenant') ?? 'live') === 'demo';
   const pickTheme = (next: ThemeId) => {
     setTheme(next);
@@ -33,7 +37,8 @@ export default function Settings() {
       api.health().catch(() => null),
       api.get('/api/protection/status').catch(() => null),
       api.get('/api/governance/policies').catch(() => null),
-    ]).then(([a, h, p, g]) => {
+      api.get('/api/auth/status').catch(() => null),
+    ]).then(async ([a, h, p, g, au]) => {
       setAudit(a.items ?? a ?? []);
       setHealth(h);
       setProt(p);
@@ -45,7 +50,47 @@ export default function Settings() {
       });
       setPolicies(g);
       if (g) setDual(!!g.require_distinct_approver);
+      setAuthInfo(au);
+      if (au && au.auth_mode === 'local' && au.role === 'admin') {
+        const ul = await api.get('/api/auth/users').catch(() => []);
+        setUsers(Array.isArray(ul) ? ul : []);
+      } else {
+        setUsers([]);
+      }
     }).catch((e) => setErr(String(e?.message ?? e))).finally(() => setLoading(false));
+  };
+
+  const refreshUsers = async () => {
+    const ul = await api.get('/api/auth/users').catch(() => []);
+    setUsers(Array.isArray(ul) ? ul : []);
+  };
+  const createUser = async () => {
+    if (busy) return;
+    setErr(''); setNote(''); setBusy('user-create');
+    try {
+      await api.post('/api/auth/users', newUser);
+      setNewUser({ username: '', password: '', role: 'viewer' });
+      await refreshUsers();
+      setNote('User created.');
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+  const updateUserRole = async (username: string, role: string) => {
+    setErr(''); setNote('');
+    try {
+      await api.patch(`/api/auth/users/${encodeURIComponent(username)}`, { role });
+      await refreshUsers();
+      setNote(`Role updated for ${username}.`);
+    } catch (e: any) { setErr(String(e?.message ?? e)); await refreshUsers(); }
+  };
+  const resetUserPassword = async (username: string) => {
+    const pw = pwReset[username] ?? '';
+    if (pw.length < 8) { setErr('Password must be at least 8 characters.'); return; }
+    setErr(''); setNote('');
+    try {
+      await api.patch(`/api/auth/users/${encodeURIComponent(username)}`, { password: pw });
+      setPwReset((m) => ({ ...m, [username]: '' }));
+      setNote(`Password updated for ${username}. Existing sessions remain active until expiry.`);
+    } catch (e: any) { setErr(String(e?.message ?? e)); }
   };
   useEffect(load, []);
 
@@ -181,9 +226,55 @@ export default function Settings() {
             <dl className="grid gap-1.5 text-[12.5px]">
               <div className="flex justify-between gap-2"><dt className="text-slate-400">Viewer</dt><dd className="text-slate-200">read-only</dd></div>
               <div className="flex justify-between gap-2"><dt className="text-slate-400">Operator</dt><dd className="text-slate-200">assess, workflow, recovery</dd></div>
-              <div className="flex justify-between gap-2"><dt className="text-slate-400">Admin</dt><dd className="text-slate-200">deletes, demo reset</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-slate-400">Admin</dt><dd className="text-slate-200">deletes, users, demo reset</dd></div>
             </dl>
           </div>
+
+          {authInfo?.auth_mode === 'local' && authInfo?.role === 'admin' && (
+            <div className="card md:col-span-2 xl:col-span-1">
+              <div className={`${cardHead} mb-2.5`}>
+                <UserCog size={15} className="text-slate-400" aria-hidden="true" />
+                <h2 className="text-[14px]">Users &amp; access</h2>
+                <span className="ml-auto text-[11px] text-slate-500">{users.length} user{users.length === 1 ? '' : 's'}</span>
+              </div>
+              <div className="grid gap-2">
+                {users.map((u: any) => (
+                  <div key={u.username} className="grid gap-1.5 rounded-lg border border-line/70 bg-white/[0.02] p-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-slate-100">{u.username}{u.username === authInfo?.username ? ' (you)' : ''}</span>
+                      <select className="input !min-h-[30px] !w-auto !py-1 text-[11.5px]" value={u.role} aria-label={`Role for ${u.username}`}
+                        onChange={(e) => updateUserRole(u.username, e.target.value)}>
+                        <option value="viewer">viewer</option>
+                        <option value="operator">operator</option>
+                        <option value="admin">admin</option>
+                      </select>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <input type="password" className="input !min-h-[30px] min-w-0 flex-1 !py-1 text-[11.5px]" placeholder="New password (min 8 chars)"
+                        value={pwReset[u.username] ?? ''} onChange={(e) => setPwReset((m) => ({ ...m, [u.username]: e.target.value }))}
+                        aria-label={`New password for ${u.username}`} />
+                      <button className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px]" onClick={() => resetUserPassword(u.username)} disabled={(pwReset[u.username] ?? '').length < 8}>Reset</button>
+                    </div>
+                  </div>
+                ))}
+                <div className="grid gap-1.5 border-t border-line/60 pt-2 sm:grid-cols-[1fr_1fr_auto]">
+                  <input className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" placeholder="Username" value={newUser.username}
+                    onChange={(e) => setNewUser({ ...newUser, username: e.target.value })} aria-label="New username" />
+                  <input type="password" className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" placeholder="Password (min 8)" value={newUser.password}
+                    onChange={(e) => setNewUser({ ...newUser, password: e.target.value })} aria-label="New user password" />
+                  <div className="flex gap-1.5">
+                    <select className="input !min-h-[32px] min-w-0 !py-1 text-[12px]" value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value })} aria-label="New user role">
+                      <option value="viewer">viewer</option>
+                      <option value="operator">operator</option>
+                      <option value="admin">admin</option>
+                    </select>
+                    <button className="btn !min-h-[32px] !px-2.5 !py-1 text-[12px]" onClick={createUser}
+                      disabled={busy === 'user-create' || newUser.username.length < 3 || newUser.password.length < 8}>Add</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </section>
 

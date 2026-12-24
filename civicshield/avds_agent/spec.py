@@ -10,7 +10,7 @@ import ipaddress
 import re
 from typing import Any, Dict, Iterable, Optional, Tuple
 
-AGENT_VERSION = "1.1.0"
+AGENT_VERSION = "1.1.1"
 MIN_SUPPORTED_VERSION_DEFAULT = "1.0.0"
 
 # ---------------------------------------------------------------------------

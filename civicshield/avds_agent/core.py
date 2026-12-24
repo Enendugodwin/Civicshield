@@ -108,7 +108,13 @@ class AVDSAgent:
         self.disconnected_at: Optional[float] = None
         self.uninstalled = False
         self.last_heartbeat: Dict[str, Any] = {}
+        self._clock_state_file = "clock_offset.json"
         self._server_time_offset = 0.0
+        try:
+            clock_state = self.store.read_json(self._clock_state_file, {}) or {}
+            self._server_time_offset = float(clock_state.get("offset_seconds") or 0.0)
+        except Exception:  # noqa: BLE001
+            self._server_time_offset = 0.0
         self._pinned_public_key = public_key_b64 or self._identity().get("signing_public_key")
 
     # ------------------------------------------------------------------ state
@@ -142,6 +148,31 @@ class AVDSAgent:
 
     def _now(self) -> float:
         return time.time() + self._server_time_offset
+
+    def _set_time_offset(self, offset: float) -> None:
+        try:
+            self._server_time_offset = float(offset)
+            self.store.write_json(self._clock_state_file, {
+                "offset_seconds": round(self._server_time_offset, 3),
+                "synced_at": time.time(),
+                "server_time": round(self._now(), 3),
+            })
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _sync_server_time(self) -> bool:
+        """Fetch the public server clock and persist the correction offset."""
+        try:
+            status, _hdrs, content = self._raw_transport(
+                "GET", "/api/avds/agent/time", b"", {"Content-Type": "application/json"})
+            if status == 200:
+                data = json.loads(content.decode("utf-8") or "{}")
+                if isinstance(data, dict) and data.get("server_time"):
+                    self._set_time_offset(float(data["server_time"]) - time.time())
+                    return True
+        except Exception:  # noqa: BLE001
+            pass
+        return False
 
     def _add_telemetry(self, level: str, kind: str, message: str, data: Any = None) -> None:
         self.telemetry_buffer.append({
@@ -201,7 +232,7 @@ class AVDSAgent:
         self.store.write_json(IDENTITY_FILE, ident)
         self._pinned_public_key = data.get("signing_public_key") or self._pinned_public_key
         if data.get("server_time"):
-            self._server_time_offset = float(data["server_time"]) - time.time()
+            self._set_time_offset(float(data["server_time"]) - time.time())
         self._add_telemetry("info", "lifecycle", "agent enrolled", {"agent_id": data["agent_id"]})
         return data
 
@@ -215,25 +246,39 @@ class AVDSAgent:
         if self.uninstalled:
             raise AgentError("agent is uninstalled")
         body = crypto.canonical_json(payload) if payload is not None else b""
-        ts = str(int(time.time()))
-        nonce = uuid.uuid4().hex
-        headers = {
-            "Content-Type": "application/json",
-            "X-AVDS-Agent-Id": ident["agent_id"],
-            "X-AVDS-Timestamp": ts,
-            "X-AVDS-Nonce": nonce,
-        }
         key = self._private_key()
-        headers["X-AVDS-Signature"] = crypto.sign_request(key, method, path, ts, nonce, body)
-        status, hdrs, content = self._raw_transport(method, path, body, headers)
-        if status not in (401, 403):
+        for attempt in range(2):
+            ts = str(int(self._now()))
+            nonce = uuid.uuid4().hex
+            headers = {
+                "Content-Type": "application/json",
+                "X-AVDS-Agent-Id": ident["agent_id"],
+                "X-AVDS-Timestamp": ts,
+                "X-AVDS-Nonce": nonce,
+            }
+            headers["X-AVDS-Signature"] = crypto.sign_request(key, method, path, ts, nonce, body)
+            status, hdrs, content = self._raw_transport(method, path, body, headers)
+            if status in (401, 403):
+                detail = ""
+                try:
+                    parsed = json.loads(content.decode("utf-8") or "{}")
+                    detail = str(parsed.get("detail") or "")
+                except Exception:  # noqa: BLE001
+                    detail = content.decode("utf-8", "replace")[:200]
+                if attempt == 0 and ("timestamp" in detail.lower() or "skew" in detail.lower()):
+                    if self._sync_server_time():
+                        self._add_telemetry("info", "lifecycle", "local clock corrected from server",
+                                            {"offset_seconds": round(self._server_time_offset, 1)})
+                        continue
+                return status, hdrs, content
             try:
                 data = json.loads(content.decode("utf-8") or "{}")
                 if isinstance(data, dict) and data.get("server_time"):
-                    self._server_time_offset = float(data["server_time"]) - time.time()
+                    self._set_time_offset(float(data["server_time"]) - time.time())
             except Exception:  # noqa: BLE001
                 pass
-        return status, hdrs, content
+            return status, hdrs, content
+        return 401, {}, b'{"detail":"timestamp_skew"}'
 
     def rotate_credentials(self) -> Dict[str, Any]:
         new_key = crypto.generate_private_key()

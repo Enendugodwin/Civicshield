@@ -31,6 +31,7 @@ DEFAULTS = {
     "protector.last_scheduled": "0",
     "protector.last_stale_count": "-1",
     "governance.require_distinct_approver": "0",
+    "threats.auto_sync_hours": "24",
 }
 
 _USER_RE = re.compile(r"^[A-Za-z0-9 _.\-@]{1,64}$")

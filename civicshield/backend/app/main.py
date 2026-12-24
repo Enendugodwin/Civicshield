@@ -11,7 +11,7 @@ import uuid
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -167,6 +167,11 @@ async def _lifespan(app: FastAPI):
         pass
     try:
         aidr_service.ensure_started()
+    except Exception:
+        pass
+    try:
+        from app import threat_sync as _threat_sync
+        _threat_sync.ensure_started()
     except Exception:
         pass
     yield
@@ -1190,7 +1195,7 @@ def api_incident_summary(iid: int, db: Session = Depends(get_db)):
 
 
 @app.get("/api/incidents/{iid}/report")
-def api_incident_report(iid: int, db: Session = Depends(get_db)):
+def api_incident_report(iid: int, format: str = "json", db: Session = Depends(get_db)):
     """Structured incident report: status, timeline, linked findings, derived containment."""
     detail = api_incident_detail(iid, db)
     steps: list[str] = []
@@ -1202,8 +1207,16 @@ def api_incident_report(iid: int, db: Session = Depends(get_db)):
             if s not in steps:
                 steps.append(s)
     decisions = [e["detail"] for e in detail["events"] if e["kind"] == "decision"]
-    return {**detail, "containment": steps, "decisions": decisions,
-            "synthetic_note": "Disruptive containment actions require human approval and are never executed automatically."}
+    payload = {**detail, "containment": steps, "decisions": decisions,
+               "synthetic_note": "Disruptive containment actions require human approval and are never executed automatically."}
+    if format == "pdf":
+        from app import pdf_reports
+        content = pdf_reports.incident_pdf(payload)
+        return Response(content=content, media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="incident-{iid}.pdf"'})
+    if format != "json":
+        raise HTTPException(422, "format must be json or pdf")
+    return payload
 
 
 @app.get("/api/audit")
@@ -1241,8 +1254,8 @@ def api_review_posture(focus: str = "all", audience: str = "technical",
 
 
 @app.get("/api/reports/posture")
-def api_reports_posture(db: Session = Depends(get_db)):
-    """Executive posture report: aggregate counts, top risks, readiness â€” with provenance metadata."""
+def api_reports_posture(format: str = "json", db: Session = Depends(get_db)):
+    """Executive posture report: aggregate counts, top risks, readiness with provenance metadata."""
     from app import tenants as _tenants
     findings = api_findings(db)
     services = api_services(db)
@@ -1251,17 +1264,25 @@ def api_reports_posture(db: Session = Depends(get_db)):
     top = sorted(open_rows, key=lambda f: f["score"], reverse=True)[:5]
     open_wf = len(open_rows)
     is_demo = _tenants.get_tenant() == "demo"
-    return {"report": "executive-posture", "generated_at": time.time(),
-            "source": "civicshield-demo" if is_demo else "civicshield",
-            "simulated": is_demo,
-            "assets": db.query(Asset).filter(Asset.retired == 0).count(),
-            "findings_total": len(findings), "findings_open": open_wf,
-            "services": [{"service": s.name, "zone": s.zone, "population_served": s.population_served} for s in services],
-            "top_risks": [{"rule_id": f["rule_id"], "asset_id": f["asset_id"], "score": f["score"],
-                           "priority": f["priority"], "workflow": f.get("workflow")} for f in top],
-            "recovery_readiness": [{"service": s["service"], "ready": s["ready"],
-                                    "failed_criteria": s["failed_criteria"]} for s in ready],
-            "limitations": "Scores are deterministic v1 model outputs, not CVSS; findings reflect collected evidence."}
+    payload = {"report": "executive-posture", "generated_at": time.time(),
+               "source": "civicshield-demo" if is_demo else "civicshield",
+               "simulated": is_demo,
+               "assets": db.query(Asset).filter(Asset.retired == 0).count(),
+               "findings_total": len(findings), "findings_open": open_wf,
+               "services": [{"service": s.name, "zone": s.zone, "population_served": s.population_served} for s in services],
+               "top_risks": [{"rule_id": f["rule_id"], "asset_id": f["asset_id"], "score": f["score"],
+                              "priority": f["priority"], "workflow": f.get("workflow")} for f in top],
+               "recovery_readiness": [{"service": s["service"], "ready": s["ready"],
+                                       "failed_criteria": s["failed_criteria"]} for s in ready],
+               "limitations": "Scores are deterministic v1 model outputs, not CVSS; findings reflect collected evidence."}
+    if format == "pdf":
+        from app import pdf_reports
+        content = pdf_reports.posture_pdf(payload)
+        return Response(content=content, media_type="application/pdf",
+                        headers={"Content-Disposition": 'attachment; filename="posture-report.pdf"'})
+    if format != "json":
+        raise HTTPException(422, "format must be json or pdf")
+    return payload
 
 
 @app.get("/api/reports/threats")
@@ -1272,6 +1293,11 @@ def api_reports_threats(format: str = "json", db: Session = Depends(get_db)):
     from fastapi.responses import PlainTextResponse
     payload = _threat_exposure_payload(db)
     advisories = payload["advisories"]
+    if format == "pdf":
+        from app import pdf_reports
+        content = pdf_reports.threats_pdf(payload)
+        return Response(content=content, media_type="application/pdf",
+                        headers={"Content-Disposition": 'attachment; filename="threats-report.pdf"'})
     if format == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
@@ -1288,7 +1314,7 @@ def api_reports_threats(format: str = "json", db: Session = Depends(get_db)):
                                 _csv_cell(adv.get("fixed", "")), _csv_cell(adv.get("url", ""))])
         return PlainTextResponse(buf.getvalue(), media_type="text/csv")
     if format != "json":
-        raise HTTPException(422, "format must be json or csv")
+        raise HTTPException(422, "format must be json, csv or pdf")
     return {"generated_at": time.time(), "snapshot": payload["snapshot"],
             "source": payload["source"], "counts": payload["counts"],
             "advisories": advisories}
@@ -1605,32 +1631,18 @@ def api_asset_threats(asset_id: int, db: Session = Depends(get_db)):
 
 def _sync_file() -> _Path:
     """Writable per-tenant threat-sync record."""
-    from app import tenants as _tenants
-    try:
-        tenant = _tenants.get_tenant()
-    except Exception:
-        tenant = "live"
-    filename = f"threat_sync_{tenant}.json"
-    override = os.getenv("CIVICSHIELD_DATA_DIR")
-    if override:
-        return _Path(override) / filename
-    if os.getenv("VERCEL"):
-        return _Path("/tmp") / filename
-    return _Path(__file__).resolve().parent.parent / "data" / filename
+    from app import threat_sync
+    return threat_sync.sync_file()
 
 
 def _read_sync() -> dict:
-    try:
-        return json.loads(_sync_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    from app import threat_sync
+    return threat_sync.read_sync()
 
 
 def _write_sync(record: dict) -> dict:
-    path = _sync_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, indent=2), encoding="utf-8")
-    return record
+    from app import threat_sync
+    return threat_sync.write_sync(record)
 
 
 @app.get("/api/threats/sync-status")
@@ -1652,6 +1664,29 @@ def api_threat_sync_status():
                            "POST /api/threats/sync refreshes them and re-runs detection.")}
 
 
+class ThreatScheduleIn(BaseModel):
+    interval_hours: int = Field(ge=0, le=168)
+
+
+@app.get("/api/threats/schedule")
+def api_threat_schedule(db: Session = Depends(get_db)):
+    from app import threat_sync
+    return threat_sync.get_schedule(db)
+
+
+@app.patch("/api/threats/schedule")
+def api_threat_schedule_update(body: ThreatScheduleIn, db: Session = Depends(get_db),
+                               authorization: str | None = Header(default=None),
+                               x_role: str | None = Header(default=None)):
+    from app import threat_sync
+    role = role_of(authorization, x_role)
+    require_role("operator", role)
+    try:
+        return threat_sync.update_schedule(db, role, body.interval_hours)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
 @app.post("/api/threats/sync")
 def api_threat_sync(db: Session = Depends(get_db),
                     authorization: str | None = Header(default=None),
@@ -1660,55 +1695,8 @@ def api_threat_sync(db: Session = Depends(get_db),
     role = role_of(authorization, x_role)
     require_role("operator", role)
     _check_rate("threats:sync", limit=5, window=300.0)
-    import time as _time
-    from app import vuln_intel
-    started = _time.time()
-    assets = db.query(Asset).filter(Asset.retired == 0).all()
-    seen: dict = {}
-    for a in assets:
-        ev = detection._evidence(a)
-        os_name = str((ev.get("os") or {}).get("name") or a.os_name or "") if isinstance(ev.get("os"), dict) else str(a.os_name or "")
-        for p in vuln_intel.normalize_software(ev):
-            eco = vuln_intel.osv_ecosystem_for(p, os_name)
-            if not eco:
-                continue
-            seen[(eco, p["name"], p["version"])] = {**p, "osv_ecosystem": eco, "os_name": os_name}
-    kev_ids, kev_info, kev_warn = vuln_intel.fetch_kev_ids()
-    warnings: list = []
-    findings, warns = vuln_intel.osv_query(list(seen.values()), os_name="",
-                                           known_exploited_ids=kev_ids)
-    warnings.extend(warns)
-    if kev_warn:
-        warnings.append(kev_warn)
-    nvd_count = 0
-    for a in assets:
-        ev = detection._evidence(a)
-        try:
-            _nf, nwarns, ncount = vuln_intel.nvd_sync_windows(ev, kev_ids=kev_ids)
-            warnings.extend(nwarns)
-            nvd_count += int(ncount or 0)
-        except Exception as exc:  # noqa: BLE001
-            warnings.append(f"NVD scan failed: {type(exc).__name__}")
-    record = {
-        "started_at": started, "finished_at": _time.time(),
-        "assets_scanned": len(assets),
-        "packages_queried": len(seen),
-        "osv_findings": len(findings),
-        "osv_advisories": len({f.rule_id for f in findings}),
-        "nvd_advisories": nvd_count,
-        "kev_catalog": kev_info.get("catalog", ""),
-        "kev_count": kev_info.get("count", 0),
-        "warnings": warnings,
-        "ok": not warns,
-        "note": "" if not warnings else "Some feeds were incomplete; cached and curated advisories still apply.",
-    }
-    try:
-        det = detection.run_detection(db, scope="all", actor=role)
-        record["detection_run_id"] = det.get("run_id")
-        record["vulnerability_findings"] = det.get("vulnerabilities", 0)
-    except Exception as exc:  # noqa: BLE001
-        record["detection_error"] = type(exc).__name__
-    return _write_sync(record)
+    from app import threat_sync
+    return threat_sync.run_threat_sync(db, actor=role)
 
 
 # ================= AI assistant (reommendations.md) =================

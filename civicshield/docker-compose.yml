@@ -40,7 +40,8 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${CIVICSHIELD_BIND:-0.0.0.0}:${CIVICSHIELD_PORT:-8080}:8000"
+      # Bind to localhost by default; remote access goes through Caddy HTTPS.
+      - "${CIVICSHIELD_BIND:-127.0.0.1}:${CIVICSHIELD_PORT:-8080}:8000"
     environment:
       # PostgreSQL is the CivicShield database. If you change POSTGRES_USER /
       # POSTGRES_PASSWORD / POSTGRES_DB in .env, update DATABASE_URL to match.

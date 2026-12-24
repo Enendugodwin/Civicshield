@@ -32,10 +32,10 @@ export default function Reports() {
   };
 
   const exports = [
-    { title: 'Executive posture', detail: 'Top risks, readiness, provenance and metadata', actions: [{ label: 'JSON', path: '/api/reports/posture', file: 'posture-report.json' }] },
+    { title: 'Executive posture', detail: 'Top risks, readiness, provenance and metadata', actions: [{ label: 'JSON', path: '/api/reports/posture', file: 'posture-report.json' }, { label: 'PDF', path: '/api/reports/posture?format=pdf', file: 'posture-report.pdf' }] },
     { title: 'Assessment results', detail: 'All runs, every control outcome', actions: [{ label: 'CSV', path: '/api/reports/assessment', file: 'assessment-report.csv' }] },
     { title: 'Recovery runs', detail: 'Scenarios and simulated metrics', actions: [{ label: 'JSON', path: '/api/reports/recovery', file: 'recovery-report.json' }] },
-    { title: 'Threat exposure', detail: 'Advisories matched against assets', actions: [{ label: 'JSON', path: '/api/reports/threats', file: 'threats-report.json' }, { label: 'CSV', path: '/api/reports/threats?format=csv', file: 'threats-report.csv' }] },
+    { title: 'Threat exposure', detail: 'Advisories matched against assets', actions: [{ label: 'JSON', path: '/api/reports/threats', file: 'threats-report.json' }, { label: 'CSV', path: '/api/reports/threats?format=csv', file: 'threats-report.csv' }, { label: 'PDF', path: '/api/reports/threats?format=pdf', file: 'threats-report.pdf' }] },
     { title: 'Audit log', detail: 'Security-relevant changes', actions: [{ label: 'JSON', path: '/api/audit', file: 'audit-log.json' }] },
   ];
 
