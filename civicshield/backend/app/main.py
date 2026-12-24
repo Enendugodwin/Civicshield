@@ -1444,6 +1444,7 @@ def _threat_exposure_payload(db: Session) -> dict:
         by_id[adv.id] = {
             "id": adv.id, "title": adv.title, "severity": adv.severity,
             "cvss": adv.cvss, "known_exploited": adv.known_exploited,
+            "aliases": list(adv.aliases),
             "fixed": adv.fixed, "url": adv.url, "limitation": adv.limitation,
             "recommended_action": (
                 f"Upgrade {adv.product} to {adv.fixed} or later following the vendor "
@@ -1465,6 +1466,7 @@ def _threat_exposure_payload(db: Session) -> dict:
                     "severity": c.get("severity") or "medium",
                     "cvss": c.get("cvss") or 0,
                     "known_exploited": bool(c.get("known_exploited")),
+                    "aliases": list(c.get("aliases") or []),
                     "fixed": c.get("fixed") or "vendor-fixed release",
                     "url": c.get("url") or "",
                     "limitation": c.get("limitation") or "",
@@ -1482,6 +1484,12 @@ def _threat_exposure_payload(db: Session) -> dict:
                     entry["known_exploited"] = True
                 if entry.get("source") == "curated":
                     entry["source_also"] = "OSV.dev"
+                if c.get("aliases"):
+                    merged = list(entry.get("aliases") or [])
+                    for alias in c.get("aliases") or []:
+                        if alias not in merged:
+                            merged.append(alias)
+                    entry["aliases"] = merged
             match = {"asset_id": str(a.id), "asset_name": a.name or "",
                      "package": c.get("package") or "", "version": c.get("version") or ""}
             if match not in entry["confirmed"]:
@@ -1516,10 +1524,29 @@ def _threat_exposure_payload(db: Session) -> dict:
             if match not in entry["confirmed"]:
                 entry["confirmed"].append(match)
     advisories = list(by_id.values())
+    # EPSS exploitation-probability enrichment (FIRST.org, refreshed by feed sync).
+    epss_map = vuln_intel.epss_scores()
+    for entry in advisories:
+        candidates = [entry.get("id")] + list(entry.get("aliases") or [])
+        best = None
+        for cid in candidates:
+            c = str(cid or "").strip().upper()
+            if not c.startswith("CVE-"):
+                continue
+            row = epss_map.get(c)
+            if row and (best is None or float(row.get("epss") or 0) > float(best.get("epss") or 0)):
+                best = {"cve": c, **row}
+        if best:
+            entry["epss"] = round(float(best.get("epss") or 0), 5)
+            entry["epss_percentile"] = round(float(best.get("percentile") or 0), 5)
+            entry["epss_date"] = str(best.get("date") or "")
+            entry["epss_cve"] = best.get("cve")
     sev_rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
     advisories.sort(key=lambda x: (
         -(len(x["confirmed"]) > 0),
         -(len(x["confirmed"]) + len(x["potential"]) > 0),
+        -int(bool(x.get("known_exploited"))),
+        -float(x.get("epss") or 0),
         -sev_rank.get(str(x.get("severity", "")).lower(), 0),
         x["id"],
     ))
@@ -1531,6 +1558,9 @@ def _threat_exposure_payload(db: Session) -> dict:
         "affecting_advisories": len(affecting),
         "crit_high_affecting": sum(1 for a in affecting if a["severity"] in ("critical", "high")),
         "kev_affecting": sum(1 for a in affecting if a.get("known_exploited")),
+        "epss_scored": sum(1 for a in advisories if a.get("epss") is not None),
+        "epss_ge_10pct_affecting": sum(1 for a in affecting if float(a.get("epss") or 0) >= 0.1),
+        "epss_ge_40pct_affecting": sum(1 for a in affecting if float(a.get("epss") or 0) >= 0.4),
         "confirmed_assets": len(confirmed_assets),
         "potential_assets": len(potential_assets),
         "confirmed_matches": sum(len(a["confirmed"]) for a in advisories),
@@ -1540,7 +1570,7 @@ def _threat_exposure_payload(db: Session) -> dict:
         "curated_advisories": sum(1 for a in advisories if a.get("source") == "curated"),
     }
     snap = vuln_intel.snapshot()
-    return {"snapshot": snap["snapshot"], "source": "OSV.dev + curated CVE catalog",
+    return {"snapshot": snap["snapshot"], "source": "OSV.dev + NVD + curated CVE catalog + EPSS",
             "advisories": advisories, "counts": counts, "advisory_meta": snap,
             "sync": _read_sync()}
 
@@ -1658,10 +1688,14 @@ def api_threat_sync_status():
             "osv_advisories": snap.get("osv_advisories", 0),
             "nvd_advisories": snap.get("nvd_advisories", 0),
             "osv_cache_entries": snap.get("osv_cache_entries", 0),
+            "epss_cached": snap.get("epss_cached", 0),
+            "epss_date": snap.get("epss_date", ""),
+            "freshness": snap.get("freshness", {}),
             "source": snap.get("source", ""),
             "setup_note": ("Real vulnerability feeds: OSV.dev for installed OS/language packages, "
-                           "CISA KEV for known-exploited flags, plus the curated high-impact CVE catalog. "
-                           "POST /api/threats/sync refreshes them and re-runs detection.")}
+                           "NVD for Windows OS CVEs, CISA KEV for known-exploited flags, FIRST EPSS "
+                           "for exploitation likelihood, plus the curated high-impact CVE catalog. "
+                           "POST /api/threats/sync force-refreshes them and re-runs detection.")}
 
 
 class ThreatScheduleIn(BaseModel):

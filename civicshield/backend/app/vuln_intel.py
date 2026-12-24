@@ -51,15 +51,25 @@ def default_cache_path() -> Path:
     return _HERE.parents[1] / "data" / CACHE_FILENAME
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(60, int(float(os.environ.get(name, "") or default)))
+    except (TypeError, ValueError):
+        return default
+
+
 CACHE_PATH = default_cache_path()
-CACHE_TTL_SECONDS = 7 * 24 * 3600
+CACHE_TTL_SECONDS = _env_int("CIVICSHIELD_OSV_CACHE_TTL_SECONDS", 24 * 3600)
 OSV_CACHE_SCHEMA = 5
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL = "https://api.osv.dev/v1/vulns/"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 NVD_API_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 NVD_CACHE_FILENAME = "nvd_cache.json"
-NVD_CACHE_TTL_SECONDS = 7 * 24 * 3600
+NVD_CACHE_TTL_SECONDS = _env_int("CIVICSHIELD_NVD_CACHE_TTL_SECONDS", 24 * 3600)
+EPSS_API_URL = "https://api.first.org/data/v1/epss"
+EPSS_CACHE_FILENAME = "epss_cache.json"
+EPSS_CACHE_TTL_SECONDS = _env_int("CIVICSHIELD_EPSS_CACHE_TTL_SECONDS", 12 * 3600)
 
 
 def nvd_cache_path() -> Path:
@@ -83,6 +93,124 @@ def _save_nvd_cache(cache: Dict[str, Any]) -> None:
             json.dump(cache, fh)
     except OSError:
         pass
+
+
+# ------------------------------------------------------------------- EPSS ---
+_EPSS_CACHE: Optional[Dict[str, Any]] = None
+
+
+def epss_cache_path() -> Path:
+    return default_cache_path().parent / EPSS_CACHE_FILENAME
+
+
+def _load_epss_cache() -> Dict[str, Any]:
+    global _EPSS_CACHE
+    if _EPSS_CACHE is not None:
+        return _EPSS_CACHE
+    try:
+        with epss_cache_path().open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data.setdefault("scores", {})
+    _EPSS_CACHE = data
+    return data
+
+
+def _save_epss_cache(cache: Dict[str, Any]) -> None:
+    global _EPSS_CACHE
+    _EPSS_CACHE = cache
+    try:
+        path = epss_cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as fh:
+            json.dump(cache, fh)
+    except OSError:
+        pass
+
+
+def epss_scores() -> Dict[str, Dict[str, Any]]:
+    return dict(_load_epss_cache().get("scores") or {})
+
+
+def epss_meta() -> Dict[str, Any]:
+    cache = _load_epss_cache()
+    now = time.time()
+    ts = float(cache.get("ts") or 0)
+    scores = cache.get("scores") or {}
+    return {
+        "cached": len(scores),
+        "fetched_at": ts,
+        "age_seconds": round(now - ts, 1) if ts else None,
+        "ttl_seconds": EPSS_CACHE_TTL_SECONDS,
+        "stale": bool(ts and now - ts > EPSS_CACHE_TTL_SECONDS),
+        "score_date": str(cache.get("date") or ""),
+    }
+
+
+def sync_epss(cve_ids: Iterable[str], force: bool = False, timeout: float = 20.0
+              ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Any], List[str]]:
+    """Fetch FIRST.org EPSS exploitation-probability scores for CVE ids (batched, cached)."""
+    ids = sorted({str(c).strip().upper() for c in cve_ids
+                  if str(c).strip().upper().startswith("CVE-")})
+    cache = _load_epss_cache()
+    now = time.time()
+    ts = float(cache.get("ts") or 0)
+    warnings: List[str] = []
+    if not force and ts and (now - ts) < EPSS_CACHE_TTL_SECONDS:
+        scores = cache.get("scores") or {}
+        return {c: scores[c] for c in ids if c in scores}, {
+            "date": cache.get("date", ""), "fetched": 0, "cached": len(scores)}, warnings
+    scores = dict(cache.get("scores") or {})
+    fetched = 0
+    dates: List[str] = []
+    for off in range(0, len(ids), 100):
+        chunk = ids[off:off + 100]
+        url = EPSS_API_URL + "?" + urllib.parse.urlencode({"cve": ",".join(chunk)})
+        try:
+            payload = _http_json(url, None, timeout)
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"FIRST EPSS unavailable: {type(exc).__name__}")
+            continue
+        for row in (payload or {}).get("data") or []:
+            cid = str(row.get("cve") or "").strip().upper()
+            if not cid:
+                continue
+            try:
+                epss = float(row.get("epss") or 0)
+                pct = float(row.get("percentile") or 0)
+            except (TypeError, ValueError):
+                continue
+            scores[cid] = {"epss": epss, "percentile": pct,
+                           "date": str(row.get("date") or "")[:20]}
+            fetched += 1
+            if row.get("date"):
+                dates.append(str(row["date"]))
+    if fetched or not cache:
+        cache = {"ts": now, "date": max(dates) if dates else str(cache.get("date") or ""),
+                 "scores": scores}
+        _save_epss_cache(cache)
+        meta = {"date": cache.get("date", ""), "fetched": fetched, "cached": len(scores)}
+    else:
+        meta = {"date": cache.get("date", ""), "fetched": 0, "cached": len(cache.get("scores") or {})}
+    if warnings and not fetched:
+        warnings.append("EPSS cache retained; scores may be stale.")
+    return {c: scores[c] for c in ids if c in scores}, meta, warnings
+
+
+def _epss_lookup(candidates: Iterable[str], scores: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
+    table = scores if scores is not None else _load_epss_cache().get("scores") or {}
+    best: Optional[Dict[str, Any]] = None
+    for cid in candidates:
+        c = str(cid or "").strip().upper()
+        row = table.get(c)
+        if not row:
+            continue
+        if best is None or float(row.get("epss") or 0) > float(best.get("epss") or 0):
+            best = {"cve": c, **row}
+    return best or {}
 
 _OSV_ECOSYSTEMS = {
     "maven": "Maven",
@@ -212,42 +340,88 @@ _ADVISORIES: Optional[List[Advisory]] = None
 _OSV_CACHE: Optional[Dict[str, Any]] = None
 
 
-def osv_cache_stats() -> Dict[str, int]:
+def osv_cache_stats() -> Dict[str, Any]:
     cache = _load_cache()
     keys = [k for k in cache if not str(k).startswith("__")]
     ids = set()
+    stamps = []
     for k in keys:
         entry = cache.get(k) or {}
         if int(entry.get("schema", 0) or 0) >= OSV_CACHE_SCHEMA:
+            try:
+                stamps.append(float(entry.get("ts") or 0))
+            except (TypeError, ValueError):
+                pass
             for v in entry.get("vulns") or []:
                 if isinstance(v, dict) and v.get("id"):
                     ids.add(str(v["id"]))
-    return {"osv_cache_entries": len(keys), "osv_advisories": len(ids)}
+    return {"osv_cache_entries": len(keys), "osv_advisories": len(ids),
+            "oldest_ts": min(stamps) if stamps else 0.0,
+            "newest_ts": max(stamps) if stamps else 0.0}
 
 
 def nvd_cache_count() -> int:
     cache = _load_nvd_cache()
     ids = set()
+    stamps = []
     for entry in cache.values():
         if isinstance(entry, dict):
+            try:
+                stamps.append(float(entry.get("ts") or 0))
+            except (TypeError, ValueError):
+                pass
             for a in entry.get("advisories") or []:
                 if isinstance(a, dict) and a.get("id"):
                     ids.add(str(a["id"]))
     return len(ids)
 
 
+def _nvd_cache_meta() -> Dict[str, Any]:
+    cache = _load_nvd_cache()
+    stamps = []
+    for entry in cache.values():
+        if isinstance(entry, dict) and entry.get("ts"):
+            try:
+                stamps.append(float(entry["ts"]))
+            except (TypeError, ValueError):
+                pass
+    return {"newest_ts": max(stamps) if stamps else 0.0,
+            "oldest_ts": min(stamps) if stamps else 0.0}
+
+
 def snapshot() -> Dict[str, Any]:
     raw = _load_raw()
     stats = osv_cache_stats()
+    nvd_meta = _nvd_cache_meta()
+    epss = epss_meta()
+    now = time.time()
+    osv_newest = float(stats.get("newest_ts") or 0)
+    nvd_newest = float(nvd_meta.get("newest_ts") or 0)
     return {
         "snapshot": raw.get("snapshot", "unknown"),
-        "source": "OSV.dev + curated CVE catalog (NVD / CISA KEV)",
+        "source": "OSV.dev + curated CVE catalog (NVD / CISA KEV / EPSS)",
         "count": len(_advisories()),
         "curated_count": len(_advisories()),
         "osv_advisories": stats["osv_advisories"],
         "osv_cache_entries": stats["osv_cache_entries"],
         "nvd_advisories": nvd_cache_count(),
-        "online_enrichment": "OSV.dev + CISA KEV",
+        "online_enrichment": "OSV.dev + NVD + CISA KEV + FIRST EPSS",
+        "freshness": {
+            "now": now,
+            "osv": {"last_refreshed": osv_newest,
+                    "age_seconds": round(now - osv_newest, 1) if osv_newest else None,
+                    "ttl_seconds": CACHE_TTL_SECONDS,
+                    "stale": (not osv_newest) or (now - osv_newest > CACHE_TTL_SECONDS),
+                    "entries": stats["osv_cache_entries"], "advisories": stats["osv_advisories"]},
+            "nvd": {"last_refreshed": nvd_newest,
+                    "age_seconds": round(now - nvd_newest, 1) if nvd_newest else None,
+                    "ttl_seconds": NVD_CACHE_TTL_SECONDS,
+                    "stale": (not nvd_newest) or (now - nvd_newest > NVD_CACHE_TTL_SECONDS),
+                    "advisories": nvd_cache_count()},
+            "epss": epss,
+        },
+        "epss_cached": epss.get("cached", 0),
+        "epss_date": epss.get("score_date", ""),
     }
 
 
@@ -674,7 +848,8 @@ def _osv_queries_for(software: Iterable[Dict[str, str]], os_name: str = ""):
 
 
 def osv_query(software: Iterable[Dict[str, str]], timeout: float = 5.0,
-              os_name: str = "", known_exploited_ids: Optional[set] = None
+              os_name: str = "", known_exploited_ids: Optional[set] = None,
+              force: bool = False
               ) -> Tuple[List[baseline_guard.Finding], List[str]]:
     """Live OSV.dev lookup for OS and language packages (batched + detail-enriched)."""
     warnings: List[str] = []
@@ -684,7 +859,9 @@ def osv_query(software: Iterable[Dict[str, str]], timeout: float = 5.0,
     queries, meta = [], []
     for key, name, version, eco, query in products:
         cached = cache.get(key)
-        if cached and int(cached.get("schema", 0) or 0) >= OSV_CACHE_SCHEMA and now - float(cached.get("ts", 0) or 0) < CACHE_TTL_SECONDS:
+        if (not force and cached
+                and int(cached.get("schema", 0) or 0) >= OSV_CACHE_SCHEMA
+                and now - float(cached.get("ts", 0) or 0) < CACHE_TTL_SECONDS):
             continue
         queries.append(query)
         meta.append((key, name, version, eco))
@@ -889,7 +1066,8 @@ def _nvd_compact(row: Dict[str, Any], sev_label: str, kev_ids: Optional[set] = N
 
 
 def nvd_sync_windows(evidence: Dict[str, Any], kev_ids: Optional[set] = None,
-                     timeout: float = 45.0) -> Tuple[List[baseline_guard.Finding], List[str], int]:
+                     timeout: float = 45.0, force: bool = False
+                     ) -> Tuple[List[baseline_guard.Finding], List[str], int]:
     """Fetch real critical/high NVD CVEs for a Windows OS build and cache them."""
     profile = windows_nvd_profile(evidence)
     if not profile:
@@ -897,7 +1075,8 @@ def nvd_sync_windows(evidence: Dict[str, Any], kev_ids: Optional[set] = None,
     cache = _load_nvd_cache()
     now = time.time()
     entry = cache.get(profile["key"])
-    if entry and now - float(entry.get("ts", 0) or 0) < NVD_CACHE_TTL_SECONDS:
+    if (not force and entry
+            and now - float(entry.get("ts", 0) or 0) < NVD_CACHE_TTL_SECONDS):
         advisories = entry.get("advisories") or []
         return ([], [], len(advisories))
     advisories: List[Dict[str, Any]] = []

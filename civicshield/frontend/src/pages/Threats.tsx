@@ -25,6 +25,7 @@ export default function Threats() {
   const [q, setQ] = useState('');
   const [sev, setSev] = useState('all');
   const [kevOnly, setKevOnly] = useState(false);
+  const [epssOnly, setEpssOnly] = useState(false);
   const [affectedOnly, setAffectedOnly] = useState(true);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [form, setForm] = useState({ value: '', kind: 'domain', confidence: 'medium', source: '' });
@@ -55,7 +56,7 @@ export default function Threats() {
     }
   };
   useEffect(() => { load(); }, []);
-  useEffect(() => { setVisibleCount(60); }, [q, sev, kevOnly, affectedOnly]);
+  useEffect(() => { setVisibleCount(60); }, [q, sev, kevOnly, affectedOnly, epssOnly]);
 
   const reloadRules = () => api.get('/api/detection/rules').then((d: any) => setRules(d.rules ?? [])).catch((e) => setErr(String(e)));
   const buildPredicate = () => {
@@ -136,6 +137,7 @@ export default function Threats() {
     if (affectedOnly && !matched) return false;
     if (sev !== 'all' && String(a.severity).toLowerCase() !== sev) return false;
     if (kevOnly && !a.known_exploited) return false;
+    if (epssOnly && !(Number(a.epss ?? 0) >= 0.1)) return false;
     if (q && !`${a.id} ${a.title} ${a.osv_id ?? ''} ${(a.confirmed ?? []).map((m: any) => m.package).join(' ')}`.toLowerCase().includes(q.toLowerCase())) return false;
     return true;
   });
@@ -143,6 +145,7 @@ export default function Threats() {
   const kpis = [
     { label: 'Critical / high', value: counts.crit_high_affecting, tone: counts.crit_high_affecting ? '#f43f5e' : '#2dd4bf' },
     { label: 'Known exploited', value: counts.kev_affecting, tone: counts.kev_affecting ? '#fb923c' : '#2dd4bf' },
+    { label: 'EPSS >= 10%', value: counts.epss_ge_10pct_affecting ?? 0, tone: (counts.epss_ge_10pct_affecting ?? 0) ? '#f43f5e' : '#2dd4bf' },
     { label: 'Confirmed assets', value: counts.confirmed_assets, tone: counts.confirmed_assets ? '#f43f5e' : '#2dd4bf' },
     { label: 'Potential assets', value: counts.potential_assets, tone: counts.potential_assets ? '#facc15' : '#2dd4bf' },
     { label: 'Affected advisories', value: counts.affecting_advisories, tone: '#38bdf8' },
@@ -175,7 +178,7 @@ export default function Threats() {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
             {kpis.map((k) => (
               <div key={k.label} className="kpi" style={{ borderLeftColor: k.tone }}>
                 <div className="kpi-label">{k.label}</div>
@@ -193,6 +196,9 @@ export default function Threats() {
             {last && <span><span className="text-slate-500">OSV advisories: </span>{last.osv_advisories ?? last.osv_findings ?? 0}</span>}
             {last?.kev_catalog && <span><span className="text-slate-500">KEV catalog: </span>{last.kev_catalog}</span>}
             <span><span className="text-slate-500">Cached advisories: </span>{sync?.osv_advisories ?? 0}</span>
+            {sync?.epss_cached != null && <span><span className="text-slate-500">EPSS scores: </span>{sync.epss_cached}{sync.epss_date ? ` (${sync.epss_date})` : ''}</span>}
+            {sync?.freshness?.osv && <span title="Freshness of the on-disk vulnerability cache"><span className="text-slate-500">OSV cache age: </span>{sync.freshness.osv.age_seconds != null ? `${Math.round(Number(sync.freshness.osv.age_seconds) / 60)}m` : 'never'}</span>}
+            {sync?.freshness?.osv?.stale && <span className="text-amber-300">Cache stale; run a feed scan.</span>}
             {sync?.never_synced && <span className="text-amber-300">Run a feed scan to populate OSV.dev matches for installed packages.</span>}
             {last?.detection_run_id && <span><span className="text-slate-500">Detection run: </span>#{last.detection_run_id}</span>}
           </div>
@@ -238,6 +244,10 @@ export default function Threats() {
               <input type="checkbox" checked={kevOnly} onChange={(e) => setKevOnly(e.target.checked)} />
               Known exploited only
             </label>
+            <label className="flex items-center gap-1.5 pb-1.5 text-[11.5px] text-slate-300">
+              <input type="checkbox" checked={epssOnly} onChange={(e) => setEpssOnly(e.target.checked)} />
+              EPSS &gt;= 10% only
+            </label>
           </div>
 
           <div className="grid gap-2">
@@ -264,6 +274,17 @@ export default function Threats() {
                     </button>
                     <Badge text={String(a.severity)} />
                     {a.known_exploited && <Badge text="known exploited" />}
+                    {a.epss != null && (
+                      <span className="badge shrink-0"
+                        title={`FIRST EPSS exploitation probability ${(Number(a.epss) * 100).toFixed(1)}% · percentile ${(Number(a.epss_percentile ?? 0) * 100).toFixed(0)}% · ${a.epss_date || 'latest'}`}
+                        style={{
+                          color: Number(a.epss) >= 0.4 ? '#f43f5e' : Number(a.epss) >= 0.1 ? '#fb923c' : '#94a3b8',
+                          background: (Number(a.epss) >= 0.4 ? '#f43f5e' : Number(a.epss) >= 0.1 ? '#fb923c' : '#94a3b8') + '18',
+                          border: '1px solid ' + (Number(a.epss) >= 0.4 ? '#f43f5e' : Number(a.epss) >= 0.1 ? '#fb923c' : '#94a3b8') + '55',
+                        }}>
+                        EPSS {(Number(a.epss) * 100).toFixed(1)}%
+                      </span>
+                    )}
                     <span className="rounded border border-line/70 bg-field/60 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                       {a.source_also ? 'OSV.dev + curated' : (SRC_LABEL[a.source] ?? a.source ?? 'catalog')}
                     </span>
@@ -276,6 +297,7 @@ export default function Threats() {
                     <div className="mt-2 border-t border-line/70 pt-2 text-[12px]">
                       <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
                         <span>Severity: <b className="text-slate-200">{a.severity}</b></span>
+                        {a.epss != null && <span>EPSS: <b className="text-slate-200">{(Number(a.epss) * 100).toFixed(1)}%</b> <span className="text-slate-500">(percentile {(Number(a.epss_percentile ?? 0) * 100).toFixed(0)}%{a.epss_date ? `, ${a.epss_date}` : ''})</span></span>}
                         <span>Fixed in: <b className="font-mono text-slate-200">{a.fixed || 'unknown'}</b></span>
                         {a.osv_id && <span>OSV: <span className="font-mono text-slate-300">{a.osv_id}</span></span>}
                         {a.url && <a className="text-accent-soft hover:underline" href={a.url} target="_blank" rel="noreferrer">Vendor advisory ↗</a>}

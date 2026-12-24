@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app import detection, governance
 
 _HERE = Path(__file__).resolve()
-_DEFAULT_INTERVAL_HOURS = 24
+_DEFAULT_INTERVAL_HOURS = 6
 _LOCK = threading.Lock()
 _STARTED = False
 
@@ -64,8 +64,12 @@ def _audit(db: Session, actor: str, action: str, detail: str) -> None:
             pass
 
 
-def run_threat_sync(db: Session, actor: str = "operator") -> Dict[str, Any]:
-    """Refresh real threat feeds (OSV.dev + NVD + CISA KEV) and re-run detection."""
+def run_threat_sync(db: Session, actor: str = "operator", force: bool = True) -> Dict[str, Any]:
+    """Refresh real threat feeds (OSV.dev + NVD + CISA KEV + FIRST EPSS) and re-run detection.
+
+    ``force=True`` bypasses short-lived caches so a scheduled/manual sync actually
+    pulls fresh data instead of reusing stale OSV/NVD responses.
+    """
     from app import vuln_intel
     from app.models.models import Asset
     started = time.time()
@@ -83,7 +87,7 @@ def run_threat_sync(db: Session, actor: str = "operator") -> Dict[str, Any]:
     kev_ids, kev_info, kev_warn = vuln_intel.fetch_kev_ids()
     warnings: list = []
     findings, warns = vuln_intel.osv_query(list(seen.values()), os_name="",
-                                           known_exploited_ids=kev_ids)
+                                           known_exploited_ids=kev_ids, force=force)
     warnings.extend(warns)
     if kev_warn:
         warnings.append(kev_warn)
@@ -91,23 +95,60 @@ def run_threat_sync(db: Session, actor: str = "operator") -> Dict[str, Any]:
     for a in assets:
         ev = detection._evidence(a)
         try:
-            _nf, nwarns, ncount = vuln_intel.nvd_sync_windows(ev, kev_ids=kev_ids)
+            _nf, nwarns, ncount = vuln_intel.nvd_sync_windows(ev, kev_ids=kev_ids, force=force)
             warnings.extend(nwarns)
             nvd_count += int(ncount or 0)
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"NVD scan failed: {type(exc).__name__}")
+    # EPSS exploitation-probability enrichment for every CVE currently tracked.
+    epss_meta: Dict[str, Any] = {}
+    try:
+        cve_ids = set()
+        for adv in vuln_intel._advisories():
+            if str(adv.id).startswith("CVE-"):
+                cve_ids.add(adv.id)
+            for alias in adv.aliases:
+                if str(alias).startswith("CVE-"):
+                    cve_ids.add(str(alias))
+        for entry in (vuln_intel._load_cache().values()):
+            if not isinstance(entry, dict):
+                continue
+            for compact in entry.get("vulns") or []:
+                if not isinstance(compact, dict):
+                    continue
+                if str(compact.get("id") or "").startswith("CVE-"):
+                    cve_ids.add(str(compact["id"]))
+                for alias in compact.get("aliases") or []:
+                    if str(alias).startswith("CVE-"):
+                        cve_ids.add(str(alias))
+        for entry in vuln_intel._load_nvd_cache().values():
+            if isinstance(entry, dict):
+                for adv in entry.get("advisories") or []:
+                    if isinstance(adv, dict) and str(adv.get("id") or "").startswith("CVE-"):
+                        cve_ids.add(str(adv["id"]))
+        scores, epss_meta, epss_warns = vuln_intel.sync_epss(cve_ids, force=force)
+        warnings.extend(epss_warns)
+        epss_meta["requested"] = len(cve_ids)
+        epss_meta["matched"] = len(scores)
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"EPSS enrichment failed: {type(exc).__name__}")
+    snap = vuln_intel.snapshot()
     record: Dict[str, Any] = {
         "started_at": started, "finished_at": time.time(),
         "triggered_by": str(actor or "operator")[:60],
+        "forced_refresh": bool(force),
         "assets_scanned": len(assets),
         "packages_queried": len(seen),
         "osv_findings": len(findings),
-        "osv_advisories": len({f.rule_id for f in findings}),
-        "nvd_advisories": nvd_count,
+        "osv_advisories": int(snap.get("osv_advisories") or 0),
+        "nvd_advisories": int(nvd_count or snap.get("nvd_advisories") or 0),
         "kev_catalog": kev_info.get("catalog", ""),
         "kev_count": kev_info.get("count", 0),
+        "epss_cached": int(snap.get("epss_cached") or 0),
+        "epss_date": str(epss_meta.get("date") or snap.get("epss_date") or ""),
+        "epss_matched": int(epss_meta.get("matched") or 0),
         "warnings": warnings,
-        "ok": not warns,
+        "ok": not warnings,
         "note": "" if not warnings else "Some feeds were incomplete; cached and curated advisories still apply.",
     }
     try:

@@ -141,6 +141,8 @@ def threats_pdf(payload: Dict[str, Any]) -> bytes:
                        ("Affecting advisories", "affecting_advisories"),
                        ("Critical / high affecting", "crit_high_affecting"),
                        ("Known exploited affecting", "kev_affecting"),
+                       ("EPSS >= 10% affecting", "epss_ge_10pct_affecting"),
+                       ("EPSS scores cached", "epss_scored"),
                        ("Confirmed assets", "confirmed_assets"),
                        ("Potential assets", "potential_assets")):
         rows.append([label, counts.get(key, 0)])
@@ -151,22 +153,24 @@ def threats_pdf(payload: Dict[str, Any]) -> bytes:
     advisories.sort(key=lambda a: (0 if str(a.get("severity")).lower() == "critical" else 1,
                                    -len(a.get("confirmed") or []) - len(a.get("potential") or [])))
     if advisories:
-        rows = [["Advisory", "Severity", "KEV", "Source", "Title", "Matched assets"]]
+        rows = [["Advisory", "Severity", "EPSS", "KEV", "Source", "Title", "Matched assets"]]
         for a in advisories[:120]:
             matches = []
             for m in (a.get("confirmed") or []):
                 matches.append(f"{m.get('asset_name') or m.get('asset_id')}:{m.get('package')}")
             for m in (a.get("potential") or []):
                 matches.append(f"{m.get('asset_name') or m.get('asset_id')}:{m.get('package')} (potential)")
-            rows.append([a.get("id"), a.get("severity"), "yes" if a.get("known_exploited") else "no",
+            epss = f"{float(a.get('epss') or 0) * 100:.1f}%" if a.get("epss") is not None else "—"
+            rows.append([a.get("id"), a.get("severity"), epss, "yes" if a.get("known_exploited") else "no",
                          a.get("source") or a.get("source_also") or "",
                          _safe(a.get("title"), 110), _safe("; ".join(matches), 160)])
-        story.append(_table(rows, [62, 38, 22, 48, 170, 170], styles))
+        story.append(_table(rows, [58, 34, 30, 20, 40, 152, 176], styles))
         if len(advisories) > 120:
             story.append(Paragraph(_safe(f"Showing first 120 of {len(advisories)} affecting advisories."), styles["small"]))
     else:
         story.append(Paragraph("No advisories currently match collected asset software.", styles["body"]))
-    subtitle = (f"Threat exposure · snapshot {payload.get('snapshot', '')} · source {payload.get('source', '')}")
+    subtitle = (f"Threat exposure · snapshot {payload.get('snapshot', '')} · source {payload.get('source', '')} · "
+                f"EPSS {payload.get('sync', {}).get('epss_date', '') if isinstance(payload.get('sync'), dict) else ''}")
     return _render("CivicShield Threat Exposure Report", subtitle, story)
 
 
