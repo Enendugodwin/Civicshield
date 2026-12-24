@@ -1239,13 +1239,13 @@ export default function AiDR() {
                   <label className="flex items-center gap-1.5 text-[9.5px] uppercase tracking-[0.1em] text-slate-500">
                     Managed Host
                     <select
-                      className="input !min-h-[30px] !w-auto max-w-[230px] !rounded-md !py-1 font-mono text-[11.5px]"
+                      className="input !min-h-[30px] !w-auto max-w-[260px] !rounded-md !py-1 font-mono text-[11.5px]"
                       value={fwAgent}
                       onChange={(e) => { setFwAgent(e.target.value); setFwChecked([]); setFwAddOpen(false); setFwFilter(''); }}
                       aria-label="Managed host"
                     >
                       {(firewall?.hosts ?? []).map((h: any) => (
-                        <option key={h.agent_id} value={h.agent_id}>{h.hostname || h.agent_name} — {h.os} ({h.online ? 'online' : 'offline'})</option>
+                        <option key={h.agent_id} value={h.agent_id}>{h.hostname || h.agent_name} · {h.online ? 'online' : 'offline'}</option>
                       ))}
                     </select>
                   </label>
@@ -1381,7 +1381,7 @@ export default function AiDR() {
 
               {selectedHost && fwPane === 'policy' && (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[1020px] border-collapse text-[11.5px]">
+                  <table className="w-full min-w-[720px] border-collapse text-[11.5px]">
                     <thead>
                       <tr className="border-b border-line/70 bg-white/[0.03] text-left text-[9.5px] uppercase tracking-[0.09em] text-slate-500">
                         <th className="w-8 px-2.5 py-2">
@@ -1488,7 +1488,7 @@ export default function AiDR() {
                     <div className="px-3 py-6 text-center text-[12px] text-slate-500">No observed firewall rules match.</div>
                   ) : (
                     <>
-                      <table className="w-full min-w-[980px] border-collapse text-[11.5px]">
+                      <table className="w-full min-w-[720px] border-collapse text-[11.5px]">
                         <thead>
                           <tr className="border-b border-line/70 bg-white/[0.03] text-left text-[9.5px] uppercase tracking-[0.09em] text-slate-500">
                             <th className="w-10 px-2.5 py-2">#</th>
