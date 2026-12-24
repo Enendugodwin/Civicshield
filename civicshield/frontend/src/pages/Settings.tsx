@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, Download, Mail, MessageSquare, Palette, RefreshCcw, ShieldCheck, UserCog } from 'lucide-react';
+import { Bell, Copy, Download, KeyRound, Mail, MessageSquare, Network, Palette, RefreshCcw, Send, Server, ShieldCheck, UserCog } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page, download } from '../components/ui';
 import { THEMES, applyTheme, getTheme, type ThemeId } from '../theme';
@@ -28,6 +28,9 @@ export default function Settings() {
   const [notifEmailPw, setNotifEmailPw] = useState('');
   const [notifSmsToken, setNotifSmsToken] = useState('');
   const [notifResult, setNotifResult] = useState<any>(null);
+  const [syslog, setSyslog] = useState<any>(null);
+  const [syslogDenied, setSyslogDenied] = useState(false);
+  const [syslogResult, setSyslogResult] = useState<any>(null);
   const isDemoTenant = (localStorage.getItem('cs_tenant') ?? 'live') === 'demo';
   const pickTheme = (next: ThemeId) => {
     setTheme(next);
@@ -47,8 +50,13 @@ export default function Settings() {
         if (String(e?.message ?? e).includes('403')) setNotifDenied(true);
         return null;
       }),
-    ]).then(async ([a, h, p, g, au, n]) => {
+      api.get('/api/syslog/settings').catch((e) => {
+        if (String(e?.message ?? e).includes('403')) setSyslogDenied(true);
+        return null;
+      }),
+    ]).then(async ([a, h, p, g, au, n, sl]) => {
       setNotif(n);
+      setSyslog(sl);
       setAudit(a.items ?? a ?? []);
       setHealth(h);
       setProt(p);
@@ -170,6 +178,59 @@ export default function Settings() {
       if (d.ok) setNote(`Test ${channel} sent: ${d.detail}`);
       else setErr(`Test ${channel} failed: ${d.detail}`);
     } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+
+  const setSyslogForward = (patch: any) => setSyslog((cur: any) => (cur ? { ...cur, forward: { ...cur.forward, ...patch } } : cur));
+  const setSyslogIngest = (patch: any) => setSyslog((cur: any) => (cur ? { ...cur, ingest: { ...cur.ingest, ...patch } } : cur));
+  const saveSyslog = async () => {
+    if (busy || !syslog) return;
+    setErr(''); setNote(''); setBusy('syslog'); setSyslogResult(null);
+    try {
+      const d = await api.patch('/api/syslog/settings', {
+        forward: syslog.forward,
+        ingest: { enabled: !!syslog.ingest?.enabled },
+      });
+      setSyslog(d);
+      setNote('Syslog settings saved.');
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+  const rotateSyslogToken = async () => {
+    if (busy) return;
+    setErr(''); setNote(''); setBusy('syslog-rotate'); setSyslogResult(null);
+    try {
+      const d = await api.patch('/api/syslog/settings', { ingest: { rotate_token: true } });
+      setSyslog(d);
+      setNote('Syslog ingestion token rotated. Update your forwarders with the new token.');
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+  const testSyslogForward = async () => {
+    if (busy) return;
+    setErr(''); setNote(''); setBusy('syslog-testf'); setSyslogResult(null);
+    try {
+      const d: any = await api.post('/api/syslog/test', { message: 'CivicShield syslog forwarding test' });
+      setSyslogResult({ kind: 'forward', ...d });
+      if (d.ok) setNote(`Syslog test sent: ${d.detail}`);
+      else setErr(`Syslog forwarding test failed: ${d.detail}`);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+  const testSyslogIngest = async () => {
+    if (busy) return;
+    setErr(''); setNote(''); setBusy('syslog-testi'); setSyslogResult(null);
+    try {
+      const stamp = new Date().toISOString();
+      const line = `<134>1 ${stamp} civicshield syslog-test - - TEST - CivicShield syslog ingestion test event`;
+      const d: any = await api.post('/api/syslog/ingest', { messages: [line] });
+      setSyslogResult({ kind: 'ingest', ok: true, ...d });
+      setNote(`Test syslog event ingested: ${d.stored ?? 0} stored. View it in AiDR → Events (source: syslog).`);
+      const sl = await api.get('/api/syslog/settings').catch(() => null);
+      if (sl) setSyslog(sl);
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+  const copySyslogToken = async () => {
+    const token = syslog?.ingest?.token ?? '';
+    if (!token) return;
+    try { await navigator.clipboard.writeText(token); setNote('Syslog ingestion token copied to clipboard.'); }
+    catch { setNote('Clipboard unavailable — select and copy the token manually.'); }
   };
 
   const [demoEnv, setDemoEnv] = useState('a');
@@ -546,6 +607,148 @@ export default function Settings() {
               {notifResult && (
                 <div role="status" className={`rounded-md border px-2.5 py-2 text-[12px] ${notifResult.ok ? 'border-emerald-500/30 bg-emerald-500/[0.06] text-emerald-200' : 'border-rose-500/30 bg-rose-500/[0.06] text-rose-200'}`}>
                   {notifResult.channel === 'email' ? 'Email' : 'SMS'} test: {notifResult.ok ? 'sent' : 'failed'} — {notifResult.detail}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="grid gap-3">
+        <h2 className="text-[12px] font-semibold uppercase tracking-[0.07em] text-slate-400">Syslog</h2>
+        {syslogDenied && !syslog ? (
+          <div className="card text-[12.5px] text-slate-400">Syslog forwarding and ingestion settings are restricted to administrators.</div>
+        ) : syslog && (
+          <div className="grid items-start gap-3 lg:grid-cols-2">
+            <div className="card grid min-w-0 gap-2">
+              <div className={cardHead}>
+                <Send size={15} className="text-slate-400" aria-hidden="true" />
+                <h2 className="text-[14px]">Syslog forwarding</h2>
+                <span className="ml-auto"><Badge text={syslog.configured?.forward ? 'configured' : syslog.forward?.enabled ? 'incomplete' : 'off'} /></span>
+              </div>
+              <label className="flex items-center gap-2 text-[12.5px] text-slate-200">
+                <input type="checkbox" checked={!!syslog.forward?.enabled} onChange={(e) => setSyslogForward({ enabled: e.target.checked })} aria-label="Enable syslog forwarding" />
+                Forward AiDR activity to a syslog receiver
+              </label>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Destination host
+                  <input className="input min-w-0 py-1.5" placeholder="siem.internal or 10.0.0.20" value={syslog.forward?.host ?? ''}
+                    onChange={(e) => setSyslogForward({ host: e.target.value })} aria-label="Syslog destination host" />
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Port
+                  <input className="input min-w-0 py-1.5" type="number" min={1} max={65535} value={syslog.forward?.port ?? 514}
+                    onChange={(e) => setSyslogForward({ port: Number(e.target.value) })} aria-label="Syslog destination port" />
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Protocol
+                  <select className="input min-w-0 py-1.5" value={syslog.forward?.protocol ?? 'udp'}
+                    onChange={(e) => setSyslogForward({ protocol: e.target.value })} aria-label="Syslog protocol">
+                    <option value="udp">UDP</option>
+                    <option value="tcp">TCP</option>
+                    <option value="tls">TLS</option>
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Format
+                  <select className="input min-w-0 py-1.5" value={syslog.forward?.format ?? 'rfc5424'}
+                    onChange={(e) => setSyslogForward({ format: e.target.value })} aria-label="Syslog format">
+                    <option value="rfc5424">RFC 5424</option>
+                    <option value="rfc3164">RFC 3164</option>
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Facility
+                  <select className="input min-w-0 py-1.5" value={syslog.forward?.facility ?? 'local0'}
+                    onChange={(e) => setSyslogForward({ facility: e.target.value })} aria-label="Syslog facility">
+                    {['local0', 'local1', 'local2', 'local3', 'local4', 'local5', 'local6', 'local7', 'daemon', 'auth', 'authpriv', 'user', 'cron', 'syslog'].map((f) => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400">Min severity for events
+                  <select className="input min-w-0 py-1.5" value={syslog.forward?.min_severity ?? 'medium'}
+                    onChange={(e) => setSyslogForward({ min_severity: e.target.value })} aria-label="Syslog minimum event severity">
+                    <option value="low">Low and above</option>
+                    <option value="medium">Medium and above</option>
+                    <option value="high">High and above</option>
+                    <option value="critical">Critical only</option>
+                  </select>
+                </label>
+                <label className="grid gap-1 text-[11.5px] text-slate-400 sm:col-span-2">App name
+                  <input className="input min-w-0 py-1.5" placeholder="civicshield" value={syslog.forward?.app_name ?? 'civicshield'}
+                    onChange={(e) => setSyslogForward({ app_name: e.target.value })} aria-label="Syslog app name" />
+                </label>
+              </div>
+              <div className="grid gap-1.5 sm:grid-cols-3">
+                {[
+                  ['forward_events', 'Security events'],
+                  ['forward_incidents', 'Incidents'],
+                  ['forward_actions', 'Response actions'],
+                ].map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-2 rounded-md border border-line/60 bg-white/[0.02] px-2 py-1.5 text-[11.5px] text-slate-200">
+                    <input type="checkbox" checked={syslog.forward?.[key] !== false}
+                      onChange={(e) => setSyslogForward({ [key]: e.target.checked })} aria-label={`Forward ${label}`} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" className="btn-sec" onClick={testSyslogForward} disabled={!!busy}>
+                  <Send size={12} aria-hidden="true" /> {busy === 'syslog-testf' ? 'Sending…' : 'Test forwarding'}
+                </button>
+                <span className="text-[11px] text-slate-500">Test uses the last saved destination configuration.</span>
+              </div>
+            </div>
+
+            <div className="card grid min-w-0 gap-2">
+              <div className={cardHead}>
+                <Server size={15} className="text-slate-400" aria-hidden="true" />
+                <h2 className="text-[14px]">Syslog ingestion</h2>
+                <span className="ml-auto"><Badge text={syslog.configured?.ingest ? 'configured' : syslog.ingest?.enabled ? 'incomplete' : 'off'} /></span>
+              </div>
+              <label className="flex items-center gap-2 text-[12.5px] text-slate-200">
+                <input type="checkbox" checked={!!syslog.ingest?.enabled} onChange={(e) => setSyslogIngest({ enabled: e.target.checked })} aria-label="Enable syslog ingestion" />
+                Accept syslog over HTTPS POST
+              </label>
+              <div className="grid gap-1 text-[11.5px] text-slate-400">Endpoint
+                <code className="block break-all rounded-md border border-line/60 bg-black/25 px-2 py-1.5 font-mono text-[11px] text-slate-200">{`${window.location.origin}/api/syslog/ingest`}</code>
+              </div>
+              <div className="grid gap-1 text-[11.5px] text-slate-400">Ingestion token
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <code className="min-w-0 flex-1 break-all rounded-md border border-line/60 bg-black/25 px-2 py-1.5 font-mono text-[11px] text-slate-200">
+                    {syslog.ingest?.token || 'Enable ingestion and save to generate a token'}
+                  </code>
+                  <button type="button" className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px]" onClick={copySyslogToken} disabled={!syslog.ingest?.token} aria-label="Copy syslog ingestion token">
+                    <Copy size={12} aria-hidden="true" /> Copy
+                  </button>
+                  <button type="button" className="btn-sec !min-h-[30px] !px-2 !py-1 text-[11px]" onClick={rotateSyslogToken} disabled={!!busy} aria-label="Rotate syslog ingestion token">
+                    <KeyRound size={12} aria-hidden="true" /> {busy === 'syslog-rotate' ? 'Rotating…' : 'Rotate'}
+                  </button>
+                </div>
+              </div>
+              <div className="rounded-md border border-line/60 bg-white/[0.02] p-2.5 text-[11px] leading-snug text-slate-500">
+                <div className="font-medium text-slate-300">How to send logs</div>
+                <div className="mt-1">POST raw RFC 3164 / RFC 5424 lines (<span className="font-mono">text/plain</span>) or JSON <span className="font-mono">{'{"messages": [...]}'}</span> with header <span className="font-mono">X-Syslog-Token</span> and <span className="font-mono">X-Tenant</span>. Parsed events enter AiDR, trigger correlation rules and auto-create incidents on rule matches.</div>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                <span>Last received: <span className="text-slate-300">{syslog.ingest?.last_received_at ? new Date(syslog.ingest.last_received_at * 1000).toLocaleString() : 'never'}</span></span>
+                <span>Total received: <span className="text-slate-300">{syslog.ingest?.total_received ?? 0}</span></span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" className="btn-sec" onClick={testSyslogIngest} disabled={!!busy}>
+                  <Network size={12} aria-hidden="true" /> {busy === 'syslog-testi' ? 'Sending…' : 'Send test event'}
+                </button>
+                <span className="text-[11px] text-slate-500">Ingests one low-severity test event into AiDR → Events.</span>
+              </div>
+            </div>
+
+            <div className="card grid min-w-0 gap-2 lg:col-span-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn" onClick={saveSyslog} disabled={busy === 'syslog'}>
+                  <Server size={13} aria-hidden="true" /> {busy === 'syslog' ? 'Saving…' : 'Save syslog settings'}
+                </button>
+                <span className="text-[11px] text-slate-500">Changes are audit-logged. Forwarding runs in the background; ingestion is token-protected and feeds the same parser and correlation engine as AiDR events.</span>
+              </div>
+              {syslogResult && (
+                <div role="status" className={`rounded-md border px-2.5 py-2 text-[12px] ${syslogResult.ok ? 'border-emerald-500/30 bg-emerald-500/[0.06] text-emerald-200' : 'border-rose-500/30 bg-rose-500/[0.06] text-rose-200'}`}>
+                  {syslogResult.kind === 'forward'
+                    ? `Forward test: ${syslogResult.ok ? 'sent' : 'failed'} — ${syslogResult.detail}`
+                    : `Ingestion test: ${syslogResult.stored ?? 0} stored, ${syslogResult.incidents_created ?? 0} incident(s) created.`}
                 </div>
               )}
             </div>

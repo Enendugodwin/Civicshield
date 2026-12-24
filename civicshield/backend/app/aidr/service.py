@@ -115,6 +115,20 @@ def _audit(db: Session, actor: str, action: str, detail: str = "") -> None:
         pass
 
 
+def _forward_syslog_action(db: Session, row: ResponseAction, label: str,
+                           severity: str = "medium") -> None:
+    try:
+        from app import syslog_service
+        syslog_service.forward(
+            db, "action",
+            f"{label} action #{row.id} {row.action_type} target={row.target} "
+            f"agent={row.agent_id or '-'} incident=#{row.incident_id or 0} "
+            f"reason={(row.reason or '')[:200]}",
+            severity=severity or "medium")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _severity(value: Any, default: str = "info") -> str:
     v = str(value or "").strip().lower()
     aliases = {"informational": "info", "moderate": "medium", "warn": "medium",
@@ -672,6 +686,11 @@ def normalize_event(item: Dict[str, Any], *, asset_id: str = "", agent_id: str =
     elif source.startswith("linux"):
         if not item.get("action"):
             ev.update(_linux_event_mapping(message))
+    elif source == "syslog":
+        if item.get("action") in (None, "", "syslog_message"):
+            mapped = _linux_event_mapping(message)
+            if mapped.get("action") not in ("", "linux_log") or mapped.get("category") != "system":
+                ev.update(mapped)
     elif source.startswith("windows"):
         eid = 0
         try:
@@ -779,6 +798,12 @@ def ingest_events(db: Session, items: List[Dict[str, Any]], *, asset_id: str = "
     if correlate and stored:
         correlate_events(db, stored, actor=actor)
     db.commit()
+    if stored:
+        try:
+            from app import syslog_service
+            syslog_service.forward_events(db, stored)
+        except Exception:  # noqa: BLE001
+            pass
     incidents_after = db.query(func.count(Incident.id)).scalar() or 0
     return {"received": min(len(items), 300), "stored": len(stored),
             "duplicates": min(len(items), 300) - len(stored),
@@ -929,6 +954,7 @@ def _auto_approve_if_enabled(db: Session, row: Optional[ResponseAction], severit
                 severity=severity)
         except Exception:  # noqa: BLE001
             pass
+        _forward_syslog_action(db, row, "auto-executed", severity)
     except Exception:  # noqa: BLE001 - leave pending for an operator
         try:
             db.rollback()
@@ -977,6 +1003,7 @@ def _propose_for_event(db: Session, inc: Incident, ev: SecurityEvent, actor: str
                     severity=sev)
             except Exception:  # noqa: BLE001
                 pass
+            _forward_syslog_action(db, row, "pending-approval", sev)
 
 
 def _upsert_incident(db: Session, ev: SecurityEvent, dedupe_key: str, title: str,
@@ -1016,6 +1043,12 @@ def _upsert_incident(db: Session, ev: SecurityEvent, dedupe_key: str, title: str
                 db, "incident_created",
                 f"[CivicShield] {str(severity).upper()} incident #{inc.id}: {title[:120]}",
                 body, severity=severity)
+            from app import syslog_service
+            syslog_service.forward(
+                db, "incident",
+                f"incident #{inc.id} severity={severity} host={host_for_msg} "
+                f"category={category} title={title[:200]} event={(ev.message or ev.action or '')[:300]}",
+                severity=severity, hostname=host_for_msg)
         except Exception:  # noqa: BLE001
             pass
     else:
@@ -1551,6 +1584,7 @@ def review_incident(db: Session, incident_id: int, actor: str = "ai", trigger: s
                             severity=out_sev)
                     except Exception:  # noqa: BLE001
                         pass
+                    _forward_syslog_action(db, row, "pending-approval", out_sev)
         except Exception:  # noqa: BLE001
             continue
     review = AiDRReview(
@@ -1725,10 +1759,11 @@ def create_response_action(db: Session, actor: str, *, action_type: str, target:
                 db, "pending_action",
                 f"[CivicShield] Response action pending approval: {row.action_type}",
                 f"Action #{row.id} {row.action_type} target={row.target}\n"
-                f"Incident #{incident_id or '-'}\nSeverity: {row.action_type}\nReason: {row.reason or reason}",
+                f"Incident #{incident_id or '-'}\nSeverity: high\nReason: {row.reason or reason}",
                 severity="high")
         except Exception:  # noqa: BLE001
             pass
+        _forward_syslog_action(db, row, "pending-approval", "high")
     return row
 
 
