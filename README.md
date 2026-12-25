@@ -2,7 +2,7 @@
 
 **Live platform:** [https://84.12.76.63.sslip.io](https://84.12.76.63.sslip.io) — FastAPI + React + PostgreSQL with AI-driven detection and response (AiDR), live threat intelligence, and centrally managed AVDS endpoint agents.
 
-**Legacy demo:** [https://civicshield-orcin.vercel.app](https://civicshield-orcin.vercel.app) — try the full app in your browser, no setup needed. (Demo data resets periodically on the hosted version.)
+
 
 CivicShield is a defensive security-operations platform for a community water
 utility: asset inventory, baseline assessments against 20 built-in rules,
