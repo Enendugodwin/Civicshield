@@ -48,6 +48,7 @@ from app.governance_router import router as governance_router
 from app.protector_router import router as protector_router
 from app.notifications import router as notifications_router
 from app.syslog_service import router as syslog_router
+from app.console_agent import router as console_agent_router
 
 # Hoisted engine imports (Optimization: previously re-resolved per request,
 # growing sys.path unboundedly on every assessment/recovery call).
@@ -204,6 +205,7 @@ app.include_router(avds_router)
 app.include_router(aidr_router)
 app.include_router(notifications_router)
 app.include_router(syslog_router)
+app.include_router(console_agent_router)
 
 try:
     from app.auth_router import router as auth_router
@@ -222,18 +224,21 @@ async def auth_middleware(request: Request, call_next):
         request.headers.get("x-tenant") or request.query_params.get("tenant") or "")
     tenant_token = _tenants.set_tenant(tenant)
     token = _auth.bearer_token(request.headers.get("authorization"))
+    path = request.url.path
     ident = None
     if token:
         db = SessionLocal()
         try:
             ident = _auth.verify_token(db, token)
+            if ident is None and token.startswith("csag_"):
+                from app import console_agent as _console_agent
+                ident = _console_agent.verify_agent_token(db, token, request.method, path)
         except Exception:
             ident = None
         finally:
             db.close()
     ctx = _auth.current_identity.set(ident)
     try:
-        path = request.url.path
         if _auth.auth_mode() == "local" and request.method != "OPTIONS" and path.startswith("/api/"):
             public = (path in ("/api/health", "/api/auth/login", "/api/auth/status", "/api/tenants")
                       or path.startswith("/api/avds/agent/"))

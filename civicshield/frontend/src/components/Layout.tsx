@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, Outlet } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, Menu, X } from 'lucide-react';
+import { Link, NavLink, Outlet } from 'react-router-dom';
+import { Bot, ChevronLeft, ChevronRight, LayoutDashboard, Menu, Settings as SettingsIcon, Siren, X } from 'lucide-react';
 import SiteNav, { BrandMark } from './SiteNav';
 import { api } from '../api';
 import { THEMES, applyTheme, getTheme, type ThemeId } from '../theme';
@@ -190,7 +190,7 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
           <span className="font-display text-[13.5px] font-semibold text-white">CivicShield</span>
         </div>
 
-        <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 pb-12 sm:px-6 md:px-6 md:py-5 lg:px-8">
+        <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 pb-24 sm:px-6 md:px-6 md:py-5 md:pb-12 lg:px-8">
           <div className="app-shell grid content-start gap-4">
             {aidrMode === 'high' && (
               <div role="status" aria-live="polite"
@@ -207,6 +207,38 @@ export default function Layout({ aiStatus, auth }: { aiStatus: string; auth?: an
             <Outlet />
           </div>
         </main>
+
+        {/* Mobile bottom tab bar */}
+        <nav
+          aria-label="Mobile primary"
+          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line/70 bg-rail/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+        >
+          {[
+            { label: 'Overview', icon: LayoutDashboard, to: '/', end: true },
+            { label: 'AiDR', icon: Siren, to: '/aidr' },
+            { label: 'Incidents', icon: Siren, to: '/incidents' },
+            { label: 'Assistant', icon: Bot, to: '/assistant' },
+            { label: 'Settings', icon: SettingsIcon, to: '/settings' },
+          ].map((item) => (
+            <NavLink
+              key={item.label}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) =>
+                `flex min-h-[56px] flex-col items-center justify-center gap-1 px-1 py-1.5 text-[10px] leading-none transition-colors ${
+                  isActive ? 'text-accent-soft' : 'text-slate-400 hover:text-slate-100'
+                }`
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  <item.icon size={18} strokeWidth={isActive ? 2.1 : 1.75} aria-hidden="true" />
+                  <span className="truncate">{item.label}</span>
+                </>
+              )}
+            </NavLink>
+          ))}
+        </nav>
       </div>
     </div>
   );

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, Copy, Download, KeyRound, Mail, MessageSquare, Network, Palette, RefreshCcw, Send, Server, ShieldCheck, UserCog } from 'lucide-react';
+import { Bot, Bell, Copy, Download, KeyRound, Mail, MessageSquare, Network, Palette, RefreshCcw, Send, Server, ShieldCheck, Terminal, Unplug, UserCog } from 'lucide-react';
 import { api } from '../api';
 import { Badge, Empty, Err, Loading, Page, download } from '../components/ui';
 import { THEMES, applyTheme, getTheme, type ThemeId } from '../theme';
@@ -32,6 +32,11 @@ export default function Settings() {
   const [syslog, setSyslog] = useState<any>(null);
   const [syslogDenied, setSyslogDenied] = useState(false);
   const [syslogResult, setSyslogResult] = useState<any>(null);
+  const [agentAccess, setAgentAccess] = useState<any>(null);
+  const [agentDenied, setAgentDenied] = useState(false);
+  const [agentForm, setAgentForm] = useState({ label: '', role: 'operator' });
+  const [agentCommand, setAgentCommand] = useState('');
+  const [agentShell, setAgentShell] = useState('');
   const isDemoTenant = (localStorage.getItem('cs_tenant') ?? 'live') === 'demo';
   const pickTheme = (next: ThemeId) => {
     setTheme(next);
@@ -55,9 +60,14 @@ export default function Settings() {
         if (String(e?.message ?? e).includes('403')) setSyslogDenied(true);
         return null;
       }),
-    ]).then(async ([a, h, p, g, au, n, sl]) => {
+      api.get('/api/console-agent/status').catch((e) => {
+        if (String(e?.message ?? e).includes('403')) setAgentDenied(true);
+        return null;
+      }),
+    ]).then(async ([a, h, p, g, au, n, sl, ag]) => {
       setNotif(n);
       setSyslog(sl);
+      setAgentAccess(ag);
       setAudit(a.items ?? a ?? []);
       setHealth(h);
       setProt(p);
@@ -111,7 +121,53 @@ export default function Settings() {
       setNote(`Password updated for ${username}. Existing sessions remain active until expiry.`);
     } catch (e: any) { setErr(String(e?.message ?? e)); }
   };
+  const refreshAgent = async () => {
+    const s = await api.get('/api/console-agent/status').catch(() => null);
+    if (s) setAgentAccess(s);
+    return s;
+  };
   useEffect(load, []);
+  useEffect(() => {
+    const state = agentAccess?.state;
+    if (state !== 'awaiting' && state !== 'connected') return;
+    const timer = window.setInterval(() => { refreshAgent(); }, 8000);
+    return () => window.clearInterval(timer);
+  }, [agentAccess?.state]);
+
+  const generateAgentCommand = async () => {
+    if (busy) return;
+    const active = agentAccess?.state === 'connected' || agentAccess?.state === 'awaiting';
+    if (active && !window.confirm('Generate a new authentication command? The current agent token will be revoked immediately.')) return;
+    setErr(''); setNote(''); setBusy('agent-connect');
+    try {
+      const d = await api.post('/api/console-agent/connect', {
+        label: agentForm.label,
+        role: agentForm.role,
+        public_url: window.location.origin,
+      });
+      setAgentAccess(d);
+      setAgentCommand(d.command ?? '');
+      setAgentShell(d.shell ?? '');
+      setNote('Authentication command generated. Copy it into your agent — the full token is shown only once.');
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+  const disconnectAgent = async () => {
+    if (busy) return;
+    if (!window.confirm('Disconnect the agent? Its token will stop working immediately.')) return;
+    setErr(''); setNote(''); setBusy('agent-disconnect');
+    try {
+      const d = await api.post('/api/console-agent/disconnect', {});
+      setAgentAccess(d);
+      setAgentCommand('');
+      setAgentShell('');
+      setNote('Agent disconnected. Its authentication token has been revoked.');
+    } catch (e: any) { setErr(String(e?.message ?? e)); } finally { setBusy(null); }
+  };
+  const copyAgentText = async (text: string, label: string) => {
+    if (!text) return;
+    try { await navigator.clipboard.writeText(text); setNote(`${label} copied to clipboard.`); }
+    catch { setNote('Clipboard unavailable — select and copy the command manually.'); }
+  };
 
   const saveProt = async () => {
     if (busy) return;
@@ -256,6 +312,14 @@ export default function Settings() {
   const visible = filter === 'ALL' ? audit : audit.filter((a) => a.action === filter);
   const aiOn = !!health?.ai?.available;
   const cardHead = 'flex items-center gap-2';
+  const agentState = agentAccess?.state ?? 'disconnected';
+  const agentConnected = agentState === 'connected';
+  const agentWaiting = agentState === 'awaiting';
+  const agentExpired = agentState === 'expired';
+  const agentActive = agentConnected || agentWaiting;
+  const agentBadge = agentConnected ? 'connected' : agentWaiting ? 'awaiting agent' : agentExpired ? 'expired' : 'off';
+  const agentConn = agentAccess?.connection;
+  const fmtTime = (ts: any) => (ts ? new Date(Number(ts) * 1000).toLocaleString() : '—');
 
   return (
     <Page
@@ -381,6 +445,121 @@ export default function Settings() {
             </div>
           )}
         </div>
+      </section>
+
+      <section className="grid gap-3">
+        <h2 className="text-[12px] font-semibold uppercase tracking-[0.07em] text-slate-400">Agent access</h2>
+        {agentDenied && !agentAccess ? (
+          <div className="card text-[12.5px] text-slate-400">Connecting external agents is restricted to administrators.</div>
+        ) : agentAccess && (
+          <div className="card grid min-w-0 gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Bot size={15} className={agentConnected ? 'text-emerald-300' : 'text-slate-400'} aria-hidden="true" />
+              <h2 className="text-[14px]">Bring your own agent</h2>
+              <span className="ml-auto"><Badge text={agentBadge} /></span>
+            </div>
+            <p className="max-w-4xl text-[12.5px] leading-relaxed text-slate-400">
+              Connect Claude Code, Codex, Cursor, Kiro, Muse or any LLM agent to CivicShield. Generate an authentication command and paste it into your agent — it authenticates, downloads the console operating manual, and can take over the console through the API. Every request is attributed and audit-logged.
+            </p>
+
+            {agentConn && (
+              <dl className="grid gap-2 text-[12px] sm:grid-cols-2 xl:grid-cols-4">
+                <div className="min-w-0 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2">
+                  <dt className="text-[11px] text-slate-500">Agent</dt>
+                  <dd className="truncate font-medium text-slate-100">{agentConn.label}</dd>
+                </div>
+                <div className="min-w-0 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2">
+                  <dt className="text-[11px] text-slate-500">Role</dt>
+                  <dd className="font-mono text-slate-100">{agentConn.role}</dd>
+                </div>
+                <div className="min-w-0 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2">
+                  <dt className="text-[11px] text-slate-500">{agentConnected ? 'Last seen' : 'Command issued'}</dt>
+                  <dd className="text-slate-200">{agentConnected ? fmtTime(agentConn.last_seen_at) : fmtTime(agentConn.created_at)}</dd>
+                </div>
+                <div className="min-w-0 rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2">
+                  <dt className="text-[11px] text-slate-500">Last request</dt>
+                  <dd className="truncate font-mono text-[11.5px] text-slate-300" title={agentConn.last_path || ''}>{agentConn.last_path || '—'}</dd>
+                </div>
+              </dl>
+            )}
+            {agentConnected && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-slate-400">
+                <span>Connected: <span className="text-slate-200">{fmtTime(agentConn?.connected_at)}</span></span>
+                <span>Requests: <span className="text-slate-200">{agentConn?.request_count ?? 0}</span></span>
+                <span>Heartbeats: <span className="text-slate-200">{agentConn?.heartbeats ?? 0}</span></span>
+                <span>Expires: <span className="text-slate-200">{fmtTime(agentConn?.expires_at)}</span></span>
+                {agentConn?.last_activity && <span className="w-full">Activity: <span className="text-slate-200">{agentConn.last_activity}</span></span>}
+              </div>
+            )}
+            {agentWaiting && !agentCommand && (
+              <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[12px] text-amber-200">
+                Waiting for your agent to authenticate. For security the full command is shown only once — paste the command you copied, or generate a new one (the previous token is revoked).
+              </div>
+            )}
+            {agentExpired && (
+              <div className="rounded-md border border-amber-500/30 bg-amber-500/[0.06] px-2.5 py-2 text-[12px] text-amber-200">
+                The authentication command expired. Generate a new command to reconnect your agent.
+              </div>
+            )}
+            {agentState === 'disconnected' && agentConn?.revoked && (
+              <div className="rounded-md border border-line/60 bg-white/[0.02] px-2.5 py-2 text-[12px] text-slate-400">
+                Agent disconnected{agentConn?.disconnected_at ? ` on ${fmtTime(agentConn.disconnected_at)}` : ''}{agentConn?.disconnected_by ? ` by ${agentConn.disconnected_by}` : ''}. The previous token can no longer authenticate.
+              </div>
+            )}
+            {agentCommand && (
+              <div className="grid min-w-0 gap-2">
+                <div className="grid min-w-0 gap-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-medium text-slate-300">
+                    <Terminal size={12} aria-hidden="true" /> Paste this authentication command into your agent of choice
+                    <button type="button" className="btn-sec !min-h-[28px] !px-2 !py-0.5 text-[11px]" onClick={() => copyAgentText(agentCommand, 'Authentication command')} aria-label="Copy agent authentication command">
+                      <Copy size={12} aria-hidden="true" /> Copy
+                    </button>
+                  </div>
+                  <code className="block min-w-0 whitespace-pre-wrap break-words rounded-md border border-emerald-500/30 bg-black/25 px-2.5 py-2 font-mono text-[11.5px] leading-relaxed text-emerald-200">{agentCommand}</code>
+                </div>
+                {agentShell && (
+                  <div className="grid min-w-0 gap-1">
+                    <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-slate-400">
+                      Direct shell command
+                      <button type="button" className="btn-sec !min-h-[26px] !px-2 !py-0.5 text-[11px]" onClick={() => copyAgentText(agentShell, 'Shell command')} aria-label="Copy direct shell command">
+                        <Copy size={12} aria-hidden="true" /> Copy
+                      </button>
+                    </div>
+                    <code className="block min-w-0 whitespace-pre-wrap break-all rounded-md border border-line/60 bg-black/25 px-2.5 py-1.5 font-mono text-[11px] text-slate-300">{agentShell}</code>
+                  </div>
+                )}
+                <p className="text-[11px] text-slate-500">The command contains a one-time secret token and will not be shown again after you leave this page. Generating a new command or disconnecting revokes it immediately. On Windows PowerShell, use <span className="font-mono">curl.exe</span> if <span className="font-mono">curl</span> resolves to Invoke-WebRequest.</p>
+              </div>
+            )}
+            <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_220px]">
+              <label className="grid gap-1 text-[11.5px] text-slate-400">Agent label (optional)
+                <input className="input min-w-0 py-1.5" placeholder="e.g. Claude Code on laptop" maxLength={60} value={agentForm.label}
+                  onChange={(e) => setAgentForm({ ...agentForm, label: e.target.value })} aria-label="Agent label" />
+              </label>
+              <label className="grid gap-1 text-[11.5px] text-slate-400">Role
+                <select className="input min-w-0 py-1.5" value={agentForm.role} onChange={(e) => setAgentForm({ ...agentForm, role: e.target.value })} aria-label="Agent role">
+                  <option value="operator">Operator — triage &amp; respond</option>
+                  <option value="admin">Admin — full control</option>
+                  <option value="viewer">Viewer — read-only</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button type="button" className="btn" onClick={generateAgentCommand} disabled={!!busy}>
+                <KeyRound size={13} aria-hidden="true" /> {busy === 'agent-connect' ? 'Generating…' : agentActive ? 'New connect command' : 'Generate connect command'}
+              </button>
+              {agentActive && (
+                <button type="button" className="btn-sec border-rose-500/30 text-rose-200 hover:bg-rose-500/10" onClick={disconnectAgent} disabled={!!busy}>
+                  <Unplug size={13} aria-hidden="true" /> {busy === 'agent-disconnect' ? 'Disconnecting…' : 'Disconnect'}
+                </button>
+              )}
+              {agentActive && (
+                <button type="button" className="btn-sec" onClick={refreshAgent}>Refresh status</button>
+              )}
+              {agentActive && agentConn?.expires_at ? <span className="text-[11px] text-slate-500">Token expires {fmtTime(agentConn.expires_at)}.</span> : null}
+            </div>
+          </div>
+        )}
       </section>
 
       <section className="grid gap-3">
