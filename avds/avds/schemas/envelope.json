@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://avds.local/schemas/envelope-1.0.json",
+  "title": "AVDS signed policy envelope",
+  "description": "The only shape in which a policy may cross the controller/agent trust boundary. Agents verify the signature before parsing the payload; an unsigned or mismatched envelope is dropped, never partially applied.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "alg", "key_id", "payload", "signature"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "alg": {
+      "description": "hmac-sha256 is the Milestone 1 lab profile (symmetric, shared key). Ed25519 is the planned production profile so agents only need a public key.",
+      "enum": ["hmac-sha256"]
+    },
+    "key_id": { "type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$" },
+    "payload": { "type": "object" },
+    "signature": {
+      "description": "Lowercase hex digest over canonical_bytes({alg, key_id, payload}).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

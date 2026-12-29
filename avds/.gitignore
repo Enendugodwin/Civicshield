@@ -24,6 +24,6 @@ reports/
 *.pem
 *.key
 
-# Scratch output from smoke tests
+# Scratch output from smoke tests (anchored so shipped schemas named envelope.json are not ignored)
 smoke-*.json
-envelope.json
+/envelope.json
