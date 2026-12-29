@@ -216,7 +216,7 @@ def _walk_object(instance: dict, schema: dict, path: str, errors: List[str]) -> 
             raise SchemaError("'required' at {} must be an array".format(path))
         for key in required:
             if key not in instance:
-                errors.append("{}: missing required property '{}'".format(path, key))
+                errors.append("{0}.{1}: missing required property '{1}'".format(path, key))
 
     properties = schema.get("properties") or {}
     if not isinstance(properties, dict):
@@ -230,7 +230,7 @@ def _walk_object(instance: dict, schema: dict, path: str, errors: List[str]) -> 
     if additional is False:
         for key in instance:
             if key not in properties:
-                errors.append("{}: unexpected property '{}'".format(path, key))
+                errors.append("{0}.{1}: unexpected property '{1}'".format(path, key))
     elif isinstance(additional, dict):
         for key in instance:
             if key not in properties:

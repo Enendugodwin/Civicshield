@@ -298,15 +298,13 @@ def _policy_cross_field_errors(data: dict) -> List[str]:
         approved = bool(control.get("requires_approval", False))
         if kind in HIGH_RISK_KINDS and not approved:
             errors.append(
-                "controls[{}]: '{}' is high risk and must set requires_approval=true".format(
-                    index, kind
-                )
+                f"controls[{index}].requires_approval: '{kind}' is high risk "
+                "and must set requires_approval=true"
             )
         if control.get("fail_mode") == "monitor" and not control.get("rationale"):
             errors.append(
-                "controls[{}]: monitor-mode controls need a rationale explaining the staged rollout".format(
-                    index
-                )
+                f"controls[{index}].rationale: monitor-mode controls need a rationale "
+                "explaining the staged rollout"
             )
 
     if state in APPROVED_STATES and not lifecycle.get("approved_by"):

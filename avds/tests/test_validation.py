@@ -90,7 +90,23 @@ class ValidatorTests(unittest.TestCase):
         }
         errors = validate({"controls": [{"kind": "x"}, {}]}, schema)
         self.assertEqual(len(errors), 1)
-        self.assertTrue(errors[0].startswith("$.controls[1]"), errors[0])
+        self.assertTrue(errors[0].startswith("$.controls[1].kind:"), errors[0])
+
+    def test_unexpected_nested_property_path(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "controls": {
+                    "type": "array",
+                    "items": {"type": "object", "additionalProperties": False},
+                },
+            }
+        }
+        with self.assertRaises(ValidationError) as caught:
+            check({"controls": [{}, {"typo": 1}]}, schema)
+        self.assertEqual(caught.exception.code, "validation_error")
+        self.assertEqual(len(caught.exception.details), 1)
+        self.assertTrue(caught.exception.details[0].startswith("$.controls[1].typo:"))
 
     def test_any_of(self):
         schema = {"anyOf": [{"type": "string"}, {"type": "null"}]}
