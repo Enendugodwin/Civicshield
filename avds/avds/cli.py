@@ -202,6 +202,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     except FileNotFoundError:
         raise _UsageError("file not found: {}".format(path))
     except json.JSONDecodeError as exc:
+        if args.json:
+            print(json.dumps({"path": path, "valid": False, "errors": [str(exc)], "kind": None}))
+            return 1
         print("INVALID {}: not valid JSON: {}".format(path, exc), file=sys.stderr)
         return 1
 
@@ -217,6 +220,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     else:  # pragma: no cover - argparse restricts choices
         raise _UsageError("unknown document kind '{}'".format(kind))
 
+    if args.json:
+        print(json.dumps({"path": path, "valid": not problems, "errors": problems, "kind": kind}))
+        return int(bool(problems))
     if problems:
         print("INVALID {} ({}):".format(path, kind), file=sys.stderr)
         for problem in problems:
@@ -255,6 +261,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_schema(args: argparse.Namespace) -> int:
     if args.name == "list":
+        if args.json:
+            print(json.dumps({"schemas": schema_names()}))
+            return 0
         for name in schema_names():
             print(name)
         return 0
@@ -267,6 +276,9 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
 
 def cmd_version(args: argparse.Namespace) -> int:
+    if args.json:
+        print(json.dumps({"version": __version__, "schema_version": SCHEMA_VERSION}))
+        return 0
     print("avds {} (data model {})".format(__version__, SCHEMA_VERSION))
     return 0
 
@@ -284,6 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--config", help="path to a JSON config file (no secrets inside)")
     parser.add_argument("--verbose", action="store_true", help="debug logging")
+    parser.add_argument("--json", action="store_true", help="JSON output for version, validate and schema")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("controller", help="run the central controller")
@@ -348,6 +361,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
     try:
+        if args.json and args.command not in ("validate", "version", "schema"):
+            raise _UsageError("--json supports validate, version and schema")
         args._config = _load_config(args.config)
         return int(args.func(args) or 0)
     except _UsageError as exc:

@@ -20,6 +20,32 @@ def run_cli(argv):
     return code, out.getvalue(), err.getvalue()
 
 
+class JsonOutputTests(unittest.TestCase):
+    def test_version_and_schema_list(self):
+        from avds import SCHEMA_VERSION, __version__
+
+        code, out, err = run_cli(["--json", "version"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {"version": __version__, "schema_version": SCHEMA_VERSION})
+        code, out, err = run_cli(["--json", "schema", "list"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["schemas"], run_cli(["schema", "list"])[1].splitlines())
+
+    def test_validation_results(self):
+        code, out, err = run_cli(["--json", "validate", str(EXAMPLE)])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {"path": str(EXAMPLE), "valid": True, "kind": "policy", "errors": []})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "invalid.json"
+            for text in ("{", "{}"):
+                path.write_text(text, encoding="utf-8")
+                code, out, err = run_cli(["--json", "validate", str(path)])
+                self.assertEqual((code, err), (1, ""))
+                self.assertFalse(json.loads(out)["valid"])
+                self.assertTrue(json.loads(out)["errors"])
+        self.assertEqual(run_cli(["--json", "validate", str(path)])[0], 2)
+
+
 class ValidateCommandTests(unittest.TestCase):
     def test_valid_policy(self):
         code, out, _ = run_cli(["validate", str(EXAMPLE)])
