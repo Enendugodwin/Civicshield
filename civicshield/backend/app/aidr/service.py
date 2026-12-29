@@ -9,6 +9,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -755,7 +756,15 @@ def normalize_event(item: Dict[str, Any], *, asset_id: str = "", agent_id: str =
     elif source == "firewall":
         ev["category"] = "network"
     # Suspicious command detection on any process/auth message.
-    full_text = " ".join(x for x in (ev.get("message"), ev.get("process"), ev.get("file_path")) if x)
+    # Also inspect URL/HTML-decoded text: real web access logs and proxies
+    # usually record encoded payloads (%27%20OR%201%3D1, %3Cscript%3E, +).
+    raw_text = " ".join(x for x in (ev.get("message"), ev.get("process"), ev.get("file_path")) if x)
+    try:
+        decoded_once = urllib.parse.unquote_plus(raw_text)
+        decoded_text = urllib.parse.unquote(decoded_once)
+    except Exception:  # noqa: BLE001
+        decoded_text = raw_text
+    full_text = raw_text if decoded_text == raw_text else (raw_text + "\n" + decoded_text)
     sus = _suspicious(full_text)
     strong = sus in _ARTEX_STRONG_ACTIONS or sus in _VULN_ACTIONS
     keep_action = ev.get("action") in ("yara_match", "defender_malware_detected",

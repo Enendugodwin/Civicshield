@@ -499,6 +499,20 @@ def test_vulnerability_attempt_detection_rules():
              if i.get("source") == "aidr" and "Vulnerability exploitation attempts" in i["title"]]
     assert burst and burst[0]["severity"] == "critical"
 
+    # URL-encoded payloads from real web logs/proxies are still detected.
+    encoded = [
+        ("203.0.113.71", "vuln_sqli_attempt", "GET /products?id=1%27+OR+%271%27%3D%271 HTTP/1.1"),
+        ("203.0.113.72", "vuln_xss_attempt", "GET /search?q=%3Cscript%3Ealert%28document.cookie%29%3C%2Fscript%3E HTTP/1.1"),
+        ("203.0.113.73", "vuln_cmd_injection_attempt", "GET /ping?cmd=test%3B+cat+%2Fetc%2Fpasswd HTTP/1.1"),
+        ("203.0.113.74", "vuln_ssti_attempt", "GET /profile?name=%7B%7B7%2A7%7D%7D HTTP/1.1"),
+    ]
+    for i, (ip, action, msg) in enumerate(encoded):
+        ingest([{"ts": now + 5 + i * 0.2, "source": "syslog", "category": "web",
+                 "action": "http_request", "src_ip": ip, "hostname": "web01", "message": msg}])
+        evs = client.get(f"/api/aidr/events?q={ip}", headers=VIEWER).json()["items"]
+        assert evs and evs[0]["action"] == action, (ip, evs[:1])
+        assert evs[0]["category"] == "vulnerability_attempt"
+
     # New rules are exposed in the correlation catalog.
     catalog = {d["id"] for d in client.get("/api/aidr/detections", headers=VIEWER).json()["correlation"]}
     assert {"COR-VULN-SQLI", "COR-VULN-XSS", "COR-VULN-TRAVERSAL", "COR-VULN-CMDI",
