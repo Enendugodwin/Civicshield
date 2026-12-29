@@ -217,3 +217,15 @@ AiDR: parse pfSense filterlog → network event → COR-NET-SCAN
   - **Incident #25** — high, category `syslog`: pfSense `syslogd` restart emitted an nginx `send() failed ... logging to syslog` error which the generic high-severity fallback auto-incidented; AI review correctly classified it as benign infra noise. Resolved; tuning note: suppress generic syslog daemon/nginx error messages from incident auto-creation.
 - **Result:** pfSense firewall/network logs now arrive in CivicShield and raw port scans traversing/blocked by pfSense are detected (`COR-NET-SCAN`), closing the host-agent port-scan visibility gap.
 - **Caveat:** these are pfSense firewall/system/auth logs, **not HTTP/WAF payload logs**. pfSense CE had no WAF/IDS packages installed. If true WAF/HTTP body logs are required, install Suricata or Squid on pfSense and place pfSense in the HTTP path (e.g., port-forward/reverse-proxy to IIS); POST bodies still require body inspection at the app/WAF layer.
+
+## pfSense asset and Suricata IDS installation (2026-12-29)
+
+- **Asset added on Live console:** `#3` — `pfSense-FW`, kind `firewall`, zone `edge`, criticality `critical`, management IP `192.168.5.1`, OS `pfSense CE 2.8.1 (FreeBSD 14)`, with WAN/LAN/OPT1 details in evidence metadata.
+- **Suricata package installed:** `pfSense-pkg-suricata 7.0.9_1` (Suricata **7.0.17**).
+- **Configuration applied via pfSense WebGUI:**
+  - WAN (`em0`) interface enabled for Suricata in IDS (legacy) mode; `alertsystemlog=on` (local1/notice) so alerts flow through pfSense remote syslog → Windows relay → CivicShield `/api/syslog/ingest`.
+  - ET Open rules enabled; rule update forced (`emerging.rules.tar.gz` downloaded, installed, Suricata restarted).
+  - Selected 32 ET Open categories (attack_response, exploit, exploit_kit, malware, scan, shellcode, user_agents, web_client, web_server, web_specific_apps + default event rules) → **33,212 rules loaded**, 4 failed, flowbit warnings only.
+  - Suricata running: `/usr/local/bin/suricata -i em0 ...`, engine started, rule reload complete.
+- **Notes/warnings:** Suricata uses ~490 MB of the VM's 1 GB RAM (~49%) — monitor memory and trim categories if needed; pfSense warns hardware checksum/TCP segmentation/LRO offloading should be disabled for full Suricata operation; pfSense still uses default `admin`/`pfsense` password — rotate it.
+- **Scope note:** Suricata currently monitors the WAN interface only; IIS lab traffic (Kali → `192.168.118.134`) does not traverse pfSense unless routed/forwarded through it. For web attack IDS coverage, either add Suricata on the appropriate path or port-forward/proxy IIS through pfSense.
