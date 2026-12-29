@@ -8,6 +8,7 @@ import re
 import socket
 import subprocess
 import time
+from datetime import datetime, timezone
 from typing import Any, Dict, List
 
 from .base import BasePlatform
@@ -163,8 +164,124 @@ class WindowsPlatform(BasePlatform):
                         })
                     record_ids[ch] = max_rid
                 st["record_ids"] = record_ids
+        # IIS W3C access logs: web attacks against IIS are invisible to the
+        # Windows event channels, so tail the IIS log files as a first-class
+        # event source. Offsets are tracked per file so bursts are absorbed
+        # incrementally without re-reading the whole log on every collection.
+        try:
+            iis_events = self._collect_iis_events(max(50, limit), st)
+            events.extend(iis_events)
+        except Exception:  # noqa: BLE001 - never fail Windows collection on IIS logs
+            pass
         events.sort(key=lambda e: e["ts"])
         return events[:limit], st
+
+    def _collect_iis_events(self, limit: int, st: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Incrementally parse IIS W3C access logs into AiDR web events."""
+        root = (os.environ.get("CIVICSHIELD_IIS_LOG_DIR")
+                or r"C:\inetpub\logs\LogFiles")
+        if not os.path.isdir(root):
+            return []
+        offsets = dict(st.get("iis_offsets") or {})
+        field_map = dict(st.get("iis_fields") or {})
+        files: List[str] = []
+        for dirpath, _dirs, names in os.walk(root):
+            for name in names:
+                if name.lower().endswith(".log"):
+                    files.append(os.path.join(dirpath, name))
+        files.sort(key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0)
+        out: List[Dict[str, Any]] = []
+        for path in files:
+            if len(out) >= limit:
+                break
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            off = int(offsets.get(path, 0) or 0)
+            if off < 0 or off > size:
+                off = 0
+            if size <= off:
+                continue
+            try:
+                with open(path, "rb") as fh:
+                    fh.seek(off)
+                    data = fh.read(512 * 1024)
+            except OSError:
+                continue
+            last_nl = data.rfind(b"\n")
+            if last_nl < 0:
+                continue  # incomplete buffered line; retry next cycle
+            chunk = data[:last_nl + 1]
+            offsets[path] = off + len(chunk)
+            lines = chunk.decode("utf-8", "replace").splitlines()
+            fields = list(field_map.get(path) or [])
+            for line in lines:
+                if len(out) >= limit:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                if line.startswith("#"):
+                    if line.startswith("#Fields:"):
+                        fields = line[len("#Fields:"):].strip().split()
+                        field_map[path] = fields
+                    continue
+                if not fields:
+                    continue
+                parts = line.split(" ")
+                if len(parts) < len(fields):
+                    parts += ["-"] * (len(fields) - len(parts))
+                row = dict(zip(fields, parts))
+                method = str(row.get("cs-method") or "").strip()
+                cip = str(row.get("c-ip") or "").strip()
+                if not method or method == "-" or not cip or cip == "-":
+                    continue
+                try:
+                    ts = datetime.strptime(
+                        f"{row.get('date','')} {row.get('time','')}",
+                        "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+                except ValueError:
+                    ts = time.time()
+                stem = str(row.get("cs-uri-stem") or "/")
+                query = str(row.get("cs-uri-query") or "")
+                if query == "-":
+                    query = ""
+                uri = stem + ("?" + query if query else "")
+                ua = str(row.get("cs(User-Agent)") or "")
+                if ua == "-":
+                    ua = ""
+                username = str(row.get("cs-username") or "")
+                if username == "-":
+                    username = ""
+                status = str(row.get("sc-status") or "")
+                referer = str(row.get("cs(Referer)") or "")
+                if referer == "-":
+                    referer = ""
+                msg = (f"{method} {uri} HTTP/1.1 | UA: {ua} | Status: {status}"
+                       + (f" | Ref: {referer}" if referer else ""))
+                out.append({
+                    "ts": ts, "source": "windows-iis", "category": "web",
+                    "severity": "low", "action": "http_request",
+                    "message": msg[:2000], "src_ip": cip,
+                    "dst_port": str(row.get("s-port") or ""),
+                    "username": username,
+                    "raw": {
+                        "iis_log": path, "method": method, "uri_stem": stem,
+                        "uri_query": query, "user_agent": ua, "status": status,
+                        "referer": referer, "src_ip": cip,
+                        "server_ip": str(row.get("s-ip") or ""),
+                        "dst_port": str(row.get("s-port") or ""),
+                        "hostname": self.hostname, "log_time": f"{row.get('date','')} {row.get('time','')}",
+                    },
+                })
+        if len(offsets) > 80:
+            keep = set(files[-60:])
+            offsets = {k: v for k, v in offsets.items() if k in keep}
+            field_map = {k: v for k, v in field_map.items() if k in keep}
+        st["iis_offsets"] = offsets
+        st["iis_fields"] = field_map
+        return out
 
     @staticmethod
     def _netsh(args: List[str], timeout: int = 12) -> Dict[str, Any]:

@@ -505,6 +505,11 @@ def test_vulnerability_attempt_detection_rules():
         ("203.0.113.72", "vuln_xss_attempt", "GET /search?q=%3Cscript%3Ealert%28document.cookie%29%3C%2Fscript%3E HTTP/1.1"),
         ("203.0.113.73", "vuln_cmd_injection_attempt", "GET /ping?cmd=test%3B+cat+%2Fetc%2Fpasswd HTTP/1.1"),
         ("203.0.113.74", "vuln_ssti_attempt", "GET /profile?name=%7B%7B7%2A7%7D%7D HTTP/1.1"),
+        ("203.0.113.75", "vuln_sqli_attempt", "GET /?id=1%2527%2520OR%2520%25271%2527%253D%25271 HTTP/1.1"),
+        ("203.0.113.76", "vuln_xss_attempt", "GET /?q=%26lt%3Bscript%26gt%3Balert(1)%26lt%3B/script%26gt%3B HTTP/1.1"),
+        ("203.0.113.77", "vuln_sqli_attempt", "GET /?id=1'/**/OR/**/'1'='1 HTTP/1.1"),
+        ("203.0.113.78", "vuln_sqli_attempt", "GET /?sort=1/**/UNION/**/SELECT/**/username/**/FROM/**/users HTTP/1.1"),
+        ("203.0.113.79", "vuln_xss_attempt", "GET /?q=%25253Cscript%25253Ealert(1)%25253C/script%25253E HTTP/1.1"),
     ]
     for i, (ip, action, msg) in enumerate(encoded):
         ingest([{"ts": now + 5 + i * 0.2, "source": "syslog", "category": "web",

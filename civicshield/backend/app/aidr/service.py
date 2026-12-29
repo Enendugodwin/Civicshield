@@ -757,15 +757,27 @@ def normalize_event(item: Dict[str, Any], *, asset_id: str = "", agent_id: str =
         ev["category"] = "network"
     # Suspicious command detection on any process/auth message.
     # Also inspect URL/HTML-decoded text: real web access logs and proxies
-    # usually record encoded payloads (%27%20OR%201%3D1, %3Cscript%3E, +).
+    # usually record encoded payloads (%27%20OR%201%3D1, %3Cscript%3E, +),
+    # sometimes double/triple encoded or HTML-entity encoded.
+    import html as _html
     raw_text = " ".join(x for x in (ev.get("message"), ev.get("process"), ev.get("file_path")) if x)
     try:
-        decoded_once = urllib.parse.unquote_plus(raw_text)
-        decoded_text = urllib.parse.unquote(decoded_once)
+        decoded_text = raw_text
+        for _ in range(3):
+            nxt = _html.unescape(urllib.parse.unquote_plus(decoded_text))
+            if nxt == decoded_text:
+                break
+            decoded_text = nxt
     except Exception:  # noqa: BLE001
         decoded_text = raw_text
     full_text = raw_text if decoded_text == raw_text else (raw_text + "\n" + decoded_text)
-    sus = _suspicious(full_text)
+    try:
+        # SQL inline comments are a common evasion trick that splits keywords:
+        # 1'/**/OR/**/'1'='1, UNION/**/SELECT. Strip comments for matching only.
+        detect_text = re.sub(r"/\*.*?\*/", " ", full_text, flags=re.S)
+    except Exception:  # noqa: BLE001
+        detect_text = full_text
+    sus = _suspicious(detect_text)
     strong = sus in _ARTEX_STRONG_ACTIONS or sus in _VULN_ACTIONS
     keep_action = ev.get("action") in ("yara_match", "defender_malware_detected",
                                        "audit_log_cleared", "service_installed")
