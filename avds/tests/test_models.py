@@ -76,35 +76,29 @@ class PolicyTests(unittest.TestCase):
         data["remediation"]["root_cause_note"] = "patch it"
         self.assertTrue(any("root_cause_note" in e for e in policy_errors(data)))
 
-    def test_high_risk_control_needs_explicit_approval(self):
-        data = example_policy()
-        for control in data["controls"]:
-            if control["kind"] == "service_disable":
-                control["requires_approval"] = False
-        errors = policy_errors(data)
-        self.assertTrue(any("high risk" in e for e in errors), errors)
-
-    def test_monitor_mode_needs_rationale(self):
-        data = example_policy()
-        data["controls"][0]["fail_mode"] = "monitor"
-        del data["controls"][0]["rationale"]
-        self.assertTrue(any("monitor-mode" in e for e in policy_errors(data)))
-
-    def test_active_requires_approval_record(self):
-        data = active_policy()
-        del data["lifecycle"]["approved_by"]
-        self.assertTrue(any("approved_by" in e for e in policy_errors(data)))
-
-    def test_active_requires_passed_validation(self):
-        data = active_policy()
-        data["validation"]["status"] = "not_tested"
-        errors = policy_errors(data)
-        self.assertTrue(any("must be 'passed'" in e for e in errors), errors)
-
-    def test_expiry_must_be_after_creation(self):
-        data = example_policy()
-        data["lifecycle"]["expires_at"] = "2026-01-01T00:00:00Z"
-        self.assertTrue(any("expires_at" in e for e in policy_errors(data)))
+    def test_invalid_policy_combinations(self):
+        cases = [
+            ("validation", {"status": "not_tested"}, "validation.status: must be 'passed'"),
+            ("lifecycle", {"state": "approved", "approved_by": None}, "lifecycle.approved_by: required"),
+            ("lifecycle", {"approved_by": None}, "lifecycle.approved_by: required"),
+            ("lifecycle", {"expires_at": "2026-01-01T00:00:00Z"}, "lifecycle.expires_at: must be after"),
+            ("controls", {"fail_mode": "monitor", "rationale": None}, "monitor-mode controls need a rationale"),
+            ("controls", {"requires_approval": False}, "'service_disable' is high risk"),
+        ]
+        for section, changes, message in cases:
+            with self.subTest(section=section, changes=changes):
+                data = active_policy()
+                target = data[section]
+                if section == "controls":
+                    target = next(c for c in target if c["kind"] == "service_disable")
+                for key, value in changes.items():
+                    if value is None:
+                        del target[key]
+                    else:
+                        target[key] = value
+                errors = policy_errors(data)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(message, errors[0])
 
     def test_expired_detection(self):
         data = active_policy()
