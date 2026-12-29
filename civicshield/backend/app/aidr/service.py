@@ -674,6 +674,50 @@ def _linux_event_mapping(msg: str) -> Dict[str, Any]:
     return out
 
 
+def _pfsense_filterlog_mapping(msg: str) -> Dict[str, Any]:
+    """Parse a pfSense/OPNsense filterlog CSV line into a network event."""
+    m = re.search(r"filterlog(?:\[\d+\])?:\s*([0-9A-Fa-f,]+.*)$", str(msg or ""))
+    if not m:
+        return {}
+    fields = m.group(1).strip().split(",")
+    if len(fields) < 22:
+        return {}
+    try:
+        ipver = fields[8].strip()
+        action = fields[6].strip().lower()
+        direction = fields[7].strip().lower()
+        iface = fields[4].strip()
+        tracker = fields[3].strip()
+        if ipver == "4":
+            proto = fields[16].strip()
+            src = fields[18].strip()
+            dst = fields[19].strip()
+            sport = fields[20].strip()
+            dport = fields[21].strip()
+        elif ipver == "6":
+            # IPv6 filterlog layout: flow label adds two fields before proto/len.
+            proto = fields[18].strip() if len(fields) > 23 else ""
+            src = fields[20].strip() if len(fields) > 23 else ""
+            dst = fields[21].strip() if len(fields) > 23 else ""
+            sport = fields[22].strip() if len(fields) > 23 else ""
+            dport = fields[23].strip() if len(fields) > 23 else ""
+        else:
+            return {}
+        if action not in ("block", "pass", "reject") or not src:
+            return {}
+        return {
+            "category": "network",
+            "action": "firewall_block" if action in ("block", "reject") else "firewall_pass",
+            "outcome": action,
+            "severity": "low" if action in ("block", "reject") else "info",
+            "src_ip": src[:64], "dst_ip": dst[:64], "dst_port": dport[:16],
+            "process": f"{iface}/{proto}"[:120],
+            "message": f"pfSense {action} {direction} {proto} {src}:{sport} -> {dst}:{dport} on {iface}",
+        }
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def _suspicious(msg: str) -> Optional[str]:
     for rx, name in _SUSPICIOUS_PATTERNS:
         if rx.search(msg or ""):
@@ -727,9 +771,13 @@ def normalize_event(item: Dict[str, Any], *, asset_id: str = "", agent_id: str =
             ev.update(_linux_event_mapping(message))
     elif source == "syslog":
         if item.get("action") in (None, "", "syslog_message"):
-            mapped = _linux_event_mapping(message)
-            if mapped.get("action") not in ("", "linux_log") or mapped.get("category") != "system":
-                ev.update(mapped)
+            pf = _pfsense_filterlog_mapping(message)
+            if pf:
+                ev.update(pf)
+            else:
+                mapped = _linux_event_mapping(message)
+                if mapped.get("action") not in ("", "linux_log") or mapped.get("category") != "system":
+                    ev.update(mapped)
     elif source.startswith("windows"):
         eid = 0
         try:
@@ -1165,6 +1213,25 @@ def correlate_events(db: Session, rows: List[SecurityEvent], actor: str = "aidr"
                                        "critical", "threat_intel", actor)
         except Exception:  # noqa: BLE001
             pass
+        if inc is None and ev.action == "firewall_block" and ev.src_ip and ev.dst_port:
+            try:
+                since_scan = ev.ts - 60
+                scan_ports = (db.query(SecurityEvent.dst_port)
+                              .filter(SecurityEvent.src_ip == ev.src_ip,
+                                      SecurityEvent.action == "firewall_block",
+                                      SecurityEvent.ts >= since_scan,
+                                      SecurityEvent.ts <= ev.ts + 5,
+                                      SecurityEvent.dst_port != "").all())
+                ports = {str(p) for (p,) in scan_ports
+                         if p and str(p) not in ("0", "-")}
+                if len(ports) >= 10:
+                    inc = _upsert_incident(
+                        db, ev, f"portscan:{ev.src_ip}:{ev.agent_id or 'fw'}",
+                        f"Network port scan from {ev.src_ip} against {host} "
+                        f"({len(ports)} blocked ports/min)",
+                        "high", "network", actor)
+            except Exception:  # noqa: BLE001
+                pass
         if inc is None and (ev.category == "yara" or ev.source == "yara"):
             inc = _upsert_incident(
                 db, ev, f"yara:{ev.agent_id}:{ev.rule_name}:{ev.file_path}",
@@ -2497,6 +2564,8 @@ def detections_catalog() -> List[Dict[str, Any]]:
          "description": "Requests from known vulnerability scanners (sqlmap, nikto, nuclei, gobuster, ffuf, wpscan, nmap)."},
         {"id": "COR-VULN-BURST", "name": "Vulnerability exploitation attempt burst", "severity": "critical",
          "description": "Multiple attempt techniques or 3+ attempts from one source within 10 minutes - escalates to a critical incident."},
+        {"id": "COR-NET-SCAN", "name": "Network port scan (firewall logs)", "severity": "high",
+         "description": "10+ distinct blocked destination ports from one source IP within 60 seconds (pfSense/filterlog or equivalent firewall logs)."},
     ]
 
 
