@@ -169,4 +169,51 @@ Detected payloads/variants:
 - IIS remains installed and running on the Windows lab VM as a test target.
 - Syslog HTTP ingestion remains disabled (restored to pre-test state).
 - All test incidents (#15–#24) are **resolved**; no open incidents remain.
-- Commits: `4cc87b1` (syslog token auth), `c9192a4` (URL decode), `6376483` (initial report), `8f448ce` (IIS collector + evasion hardening).
+- Commits: `4cc87b1` (syslog token auth), `c9192a4` (URL decode), `6376483` (initial report), `8f448ce` (IIS collector + evasion hardening), `8e34e62` (report update).
+
+---
+
+# pfSense log integration and network port-scan detection (2026-12-29)
+
+## pfSense VM discovery
+
+- **VM:** `pfSense-FW` — pfSense CE 2.8.1-RELEASE amd64 (FreeBSD 14), booted and healthy.
+- **Interfaces from console:**
+  - `WAN (wan)` → `em0` → DHCP `192.168.118.130/24` (VMware VMnet8 NAT)
+  - `LAN (lan)` → `em1` → `192.168.5.1/24` (VMware PVN private network)
+  - `OPT1 (opt1)` → `em2` → `192.168.133.10/24` (VMnet1 — default-deny, no allow rules)
+- **Existing setup:** only the two default LAN allow rules; `<syslog>` empty; **no packages installed** (no Suricata/Squid/HAProxy — pfSense has no built-in WAF/HTTP proxy package active).
+- **Access:** added a second NIC to Kali on the pfSense PVN network (`ethernet1.connectionType = "pvn"`, same `pvnID`); Kali `eth1` received `192.168.5.12/24`. pfSense WebGUI is reachable at `http://192.168.5.1` from Kali; logged in with the existing `admin` account (default password `pfsense` — **recommend rotating it**).
+- pfSense firewall (`filter.log`) already records default block events (`filterlog[...]` CSV lines).
+
+## Pipeline configured
+
+```
+Windows lab / host / Kali traffic
+        │
+        ▼
+pfSense filterlog  ──►  remote syslog (UDP 514, source WAN)
+        │
+        ▼
+Windows Test Device relay: C:\Program Files\CivicShield\LogRelay\pfsense_syslog_relay.py
+  scheduled task CivicShieldPFSenseSyslogRelay (SYSTEM, at startup)
+  firewall rule: CivicShield pfSense Syslog Relay (UDP 514)
+        │  HTTPS POST /api/syslog/ingest  (X-Syslog-Token, X-Tenant: live)
+        ▼
+CivicShield live (syslog ingestion enabled, token-protected)
+        │
+        ▼
+AiDR: parse pfSense filterlog → network event → COR-NET-SCAN
+```
+
+- **pfSense remote logging** (`Status → System Logs → Settings`): enabled; remote server `192.168.118.134:514`; source interface WAN (`192.168.118.130`); IPv4; RFC 3164; forwarding **filter**, **system**, and **auth** logs. `syslogd` confirmed running with `-b 192.168.118.130`.
+- **CivicShield syslog HTTP ingestion** enabled (`PATCH /api/syslog/settings {"ingest":{"enabled":true}}`); relay uses the existing token over HTTPS.
+- **Backend change (commit `ac1d6ad`, deployed to VPS):**
+  - `_pfsense_filterlog_mapping()` parses pfSense IPv4/IPv6 filterlog CSV into `category="network"`, `action=firewall_block` / `firewall_pass`, `src_ip`, `dst_ip`, `dst_port`, severity `low`/`info` (no rule_id, so not every firewall log creates an incident).
+  - New correlation **`COR-NET-SCAN`**: 10+ distinct blocked destination ports from one source IP within 60 seconds → high incident `Network port scan ...`.
+  - Tests: `backend/tests/test_pfsense_logs.py` (normalization + scan correlation); existing `test_aidr.py` extended for decoder evasion variants.
+- **Validation:** from Windows host `192.168.118.1`, a 16-port blocked sweep against pfSense WAN `192.168.118.130` (ports 20–35) produced filterlog entries forwarded through the relay. CivicShield ingested them as structured `network` / `firewall_block` events (ids 8112–8127) and created:
+  - **Incident #26** — high, category `network`: *Network port scan from 192.168.118.1 against pfSense-FW (10 blocked ports/min)* — AI reviewed, resolved as validated true-positive.
+  - **Incident #25** — high, category `syslog`: pfSense `syslogd` restart emitted an nginx `send() failed ... logging to syslog` error which the generic high-severity fallback auto-incidented; AI review correctly classified it as benign infra noise. Resolved; tuning note: suppress generic syslog daemon/nginx error messages from incident auto-creation.
+- **Result:** pfSense firewall/network logs now arrive in CivicShield and raw port scans traversing/blocked by pfSense are detected (`COR-NET-SCAN`), closing the host-agent port-scan visibility gap.
+- **Caveat:** these are pfSense firewall/system/auth logs, **not HTTP/WAF payload logs**. pfSense CE had no WAF/IDS packages installed. If true WAF/HTTP body logs are required, install Suricata or Squid on pfSense and place pfSense in the HTTP path (e.g., port-forward/reverse-proxy to IIS); POST bodies still require body inspection at the app/WAF layer.
