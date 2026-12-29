@@ -3,6 +3,9 @@ contact_links:
   - name: Security vulnerability
     url: https://github.com/Enendugodwin/Civicshield/security/advisories/new
     about: Report security issues privately, not as public issues.
+  - name: Suggest an improvement
+    url: https://github.com/Enendugodwin/Civicshield/issues/new?template=improvement.yml
+    about: Share an idea or feature request for AVDS or CivicShield. No code required.
   - name: Questions and design discussions
     url: https://github.com/Enendugodwin/Civicshield/discussions
     about: Ask questions, share ideas, or say hello as a design partner.

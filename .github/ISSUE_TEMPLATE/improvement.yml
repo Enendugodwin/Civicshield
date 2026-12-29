@@ -1,0 +1,60 @@
+name: Suggest an improvement
+description: Share an idea, feature request, or improvement for AVDS or CivicShield. No code required.
+title: "idea: "
+labels: ["ideas", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve the project! This form is for ideas and suggestions. For bugs use the Bug report form; for security issues follow SECURITY.md instead of opening a public issue.
+  - type: dropdown
+    id: area
+    attributes:
+      label: What area is this about?
+      options:
+        - AVDS policy / control plane
+        - AVDS agents / enforcers
+        - CivicShield platform
+        - Documentation / examples / community
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or gap would this improve?
+      description: Describe the current pain point, workflow friction, or missing capability.
+      placeholder: "Today, when I try to ..., I run into ..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to see?
+      description: Describe the improvement or feature. Sketches, links, and examples are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds considered
+      description: Optional. What have you tried or considered instead?
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to help implement this?
+      options:
+        - "Yes — I can contribute a PR"
+        - "Yes — I can help test or give feedback"
+        - "No — just sharing the idea"
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and discussions for a similar idea.
+          required: true
+        - label: This suggestion does not include secrets, private data, or non-public vulnerability details.
+          required: true

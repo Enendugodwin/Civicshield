@@ -159,6 +159,7 @@ GitHub Actions runs the same suite on Ubuntu and Windows for Python 3.9 and 3.12
 AVDS is open source under Apache-2.0 and we welcome issues, docs fixes, tests, and small focused PRs.
 
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) for local setup and PR expectations.
+- Have an idea or improvement? Use the [Suggest an improvement](https://github.com/Enendugodwin/Civicshield/issues/new?template=improvement.yml) issue form or start a thread in **GitHub Discussions** — no code required.
 - Look for issues labelled **`good first issue`**.
 - Start or join a design discussion in **GitHub Discussions**.
 - The test suite is fast and needs no network beyond loopback:

@@ -20,6 +20,8 @@ The open-source **AVDS policy control plane** lives in [`avds/`](avds/README.md)
 
 The CivicShield platform's built-in endpoint agent that consumes these ideas lives under [`civicshield/avds_agent`](civicshield/avds_agent) and is documented in [`civicshield/docs/AVDS_AGENT.md`](civicshield/docs/AVDS_AGENT.md).
 
+**Have an idea or improvement?** Everyone is welcome to suggest one — no code required. Use the [Suggest an improvement](https://github.com/Enendugodwin/Civicshield/issues/new?template=improvement.yml) issue form or start a thread in [GitHub Discussions](https://github.com/Enendugodwin/Civicshield/discussions).
+
 ## Module gallery
 
 Screenshots of every sidebar module from the live deployment. Full descriptions
