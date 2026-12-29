@@ -84,11 +84,18 @@ class PolicyTests(unittest.TestCase):
         errors = policy_errors(data)
         self.assertTrue(any("high risk" in e for e in errors), errors)
 
+        for index, control in enumerate(data["controls"]):
+            if control["kind"] == "service_disable":
+                path = f"controls[{index}].requires_approval:"
+                self.assertTrue(any(e.startswith(path) for e in errors), errors)
+
     def test_monitor_mode_needs_rationale(self):
         data = example_policy()
         data["controls"][0]["fail_mode"] = "monitor"
         del data["controls"][0]["rationale"]
-        self.assertTrue(any("monitor-mode" in e for e in policy_errors(data)))
+        errors = policy_errors(data)
+        self.assertTrue(any("monitor-mode" in e for e in errors), errors)
+        self.assertTrue(any(e.startswith("controls[0].rationale:") for e in errors), errors)
 
     def test_active_requires_approval_record(self):
         data = active_policy()
