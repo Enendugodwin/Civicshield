@@ -241,6 +241,7 @@ async def auth_middleware(request: Request, call_next):
     try:
         if _auth.auth_mode() == "local" and request.method != "OPTIONS" and path.startswith("/api/"):
             public = (path in ("/api/health", "/api/auth/login", "/api/auth/status", "/api/tenants")
+                      or path == "/api/syslog/ingest"
                       or path.startswith("/api/avds/agent/"))
             if not public and ident is None:
                 return JSONResponse({"detail": "authentication required"}, status_code=401)
