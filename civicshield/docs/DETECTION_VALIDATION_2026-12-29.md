@@ -99,3 +99,74 @@ All 9 vulnerability-attempt correlation rules validated on the deployed build:
 `COR-VULN-SSTI`, `COR-VULN-UPLOAD`, `COR-VULN-SCANNER`, `COR-VULN-BURST`.
 
 Plus auth rules `COR-BRUTE` and `COR-LOGIN-AFTER-FAIL`, and web probing rule `COR-WEB-BURST`.
+
+---
+
+# Follow-up: VPS test, IIS evasion testing, agent hardening and containment (2026-12-29)
+
+## VPS SSH validation
+
+- **Time:** 2026-12-29 08:18:49Z scan; 08:19:12Z–08:19:34Z SSH failed-logon burst
+- **Source:** Kali VM `192.168.118.128` (public egress `105.112.76.90`)
+- **Target:** CivicShield VPS `84.12.76.63` (Linux agent `agt_646251868fd1`)
+- **Recon:** `nmap -Pn -sV --version-light -p 22,80,443,8000,8080 84.12.76.63`
+  → 22 OpenSSH 9.6p1, 80 Caddy, 443 open; 8000/8080 filtered.
+- **Attack:** 6 SSH attempts with nonexistent user `cs_lab_ghost` using `nxc ssh`.
+- **Detection:** Linux agent collected `linux-journal` `ssh_invalid_user` records from `105.112.76.90`; `COR-BRUTE` fired:
+  - **Incident #20** — high, *Authentication brute force on civicshield-vps from 105.112.76.90 (5 failures)*; AI reviewed.
+- **Follow-up collection:** additional records raised the count to 12 → **Incident #22** (critical brute force) and **Incident #21** (high login-after-fail).
+  - **#21 was a false positive:** admin console logins from the same egress IP occurred after the SSH failures; the rule should distinguish console vs network/SSH successes. Documented for tuning.
+- **Disposition:** proposed `block_ip` actions **#32, #33, #34** targeted the authorized test host's public egress IP and were **rejected** to avoid locking out access. Incidents **#20, #21, #22** resolved with notes.
+- **Result:** VPS Linux agent SSH brute-force detection validated end-to-end.
+
+## IIS hosting and agent-side IIS log collection
+
+- **IIS installed on Windows lab VM:** `Install-WindowsFeature Web-Server,Web-Http-Logging -IncludeManagementTools`; default site on port 80; W3C logs at `C:\inetpub\logs\LogFiles\W3SVC1\`.
+- **Baseline (before agent update):** sent SQLi/XSS/traversal/CMDI/XXE/SSTI/upload/scanner/burst requests from Kali to `http://192.168.118.134/`; IIS W3C logged the requests, but the Windows agent collected **0 `windows-iis` events** and created **no incidents** — web attacks against IIS were invisible. This confirmed the agent-side evasion gap.
+- **Agent modification (`avds_agent/platforms/windows.py`, commit `8f448ce`):**
+  - `collect_security_events()` now calls `_collect_iis_events()`, which tails IIS W3C logs under `C:\inetpub\logs\LogFiles` (override with `CIVICSHIELD_IIS_LOG_DIR`).
+  - Tracks per-file byte offsets and field headers in agent state; handles partial/buffered lines, caps read batches (absorbs bursts incrementally without re-reading the log), and emits `source=windows-iis`, `category=web`, `action=http_request` events with `src_ip`, `dst_port`, `username`, method/path/query, User-Agent and HTTP status.
+  - Installed on the Windows lab agent (`C:\Program Files\CivicShield\AVDS\avds_agent\platforms\windows.py`), compiled, and restarted the `CivicShieldAVDS` scheduled task; backup kept as `windows.py.bak-20261229`.
+- **Backend hardening (`backend/app/aidr/service.py`, commit `8f448ce`):**
+  - `normalize_event()` now repeatedly URL/HTML-decodes (`unquote_plus` + `html.unescape`, up to 3 passes) and strips SQL inline comments (`/**/`) before suspicious-payload matching.
+  - Regression tests added in `backend/tests/test_aidr.py`; IIS collector tests in `backend/tests/test_iis_collector.py`.
+
+### IIS detection results after update
+
+Agent collected **41 `windows-iis` events** from the IIS logs and created:
+
+- **Incident #23** — critical `vulnerability_attempt` burst on `WIN-VNMH19PLEHP` from `192.168.118.128` (15 events; 6+ techniques)
+- **Incident #24** — high `web` machine-speed probing burst (22 events)
+
+Detected payloads/variants:
+
+| Technique | Example logged payload | Detected as |
+|---|---|---|
+| SQLi (encoded + comment-split + mixed case) | `id=1%27+OR+%271%27%3D%271`; `id=1'/**/OR/**/'1'='1`; `sort=1/**/UNION/**/SELECT/**/username/**/FROM/**/users` | `vuln_sqli_attempt` |
+| XSS (encoded, HTML entity, double/triple encoded) | `%3Cscript%3E…`; `%26lt%3Bscript%26gt%3B…`; `%253Cscript%253E…`; `%25253Cscript%25253E…` | `vuln_xss_attempt` |
+| Path traversal/LFI | `GET /download?file=../../../../etc/passwd` (IIS 404) | `vuln_path_traversal_attempt` |
+| Command injection | `cmd=test%3B+cat+%2Fetc%2Fpasswd` | `vuln_cmd_injection_attempt` |
+| SSTI (mixed case) | `name=%7B%7B7%2A7%7D%7D`; `name=%7B%7b7%2A7%7d%7d` | `vuln_ssti_attempt` |
+| Scanner activity | UA `sqlmap/1.8.2#stable`, `nikto/2.5.0` | `vuln_scanner_activity` |
+| Web probing burst | 20 rapid `GET /burst-1..20` | `COR-WEB-BURST` (Incident #24) |
+
+### Remaining IIS evasion gap
+
+- **POST bodies are not in IIS W3C access logs.** XXE and malicious-upload payloads sent in POST bodies were only logged as `POST /` (405) and `POST /upload` (404) without body content, so they did **not** trigger `vuln_xxe_attempt` / `vuln_upload_attempt` from IIS logs alone. Mitigation options: enable application/WAF request-body logging, place a body-inspecting reverse proxy in front of IIS, or add IIS Request Filtering rules for dangerous extensions. Documented as an open evasion gap.
+
+## "Stop and absorb the shock" — active containment validation
+
+- Created and auto-approved manual response action **#36** `block_ip` target `192.168.118.128` on Windows agent `agt_867f75471979` (authorized lab containment test).
+- Agent job succeeded: firewall rules `CivicShield_AiDR_Block_In_192.168.118.128` and `CivicShield_AiDR_Block_Out_192.168.118.128` added (`rc=0`).
+- **Effect:** Kali request to IIS `http://192.168.118.134/` returned `000` (blocked/timeout) while the host's own request to IIS still returned **HTTP 200** — attacker stopped, service absorbed the shock and stayed up.
+- **Reversible:** revert action **#37** `unblock_ip` auto-approved and succeeded, deleting both rules; Kali access restored to **HTTP 200**.
+- AI-proposed `isolate_host` action **#35** on Incident #23 was **rejected** by admin (authorized lab validation, no compromise). Incidents **#23/#24** resolved with notes.
+- Note: automatic proposals intentionally skip private source IPs, so the lab `block_ip` was exercised as a manual action; auto-blocking in High-alert mode applies to public hostile IPs only.
+
+## Cleanup
+
+- Host file server on port 8099 stopped; `C:\CivicShieldLab` removed from lab VM; Kali temp files removed.
+- IIS remains installed and running on the Windows lab VM as a test target.
+- Syslog HTTP ingestion remains disabled (restored to pre-test state).
+- All test incidents (#15–#24) are **resolved**; no open incidents remain.
+- Commits: `4cc87b1` (syslog token auth), `c9192a4` (URL decode), `6376483` (initial report), `8f448ce` (IIS collector + evasion hardening).
