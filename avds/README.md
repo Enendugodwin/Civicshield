@@ -187,3 +187,13 @@ We are looking for a small number of security teams — especially Windows-heavy
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Review upcoming policy expirations
+
+Run `python -m avds policy expiring bundle.json --days 7 --at 2027-01-01T00:00:00Z --json`.
+Omit `--json` for a table. The default window runs from now (exclusive) through
+seven days ahead (inclusive). Only approved and active policies with an expiry
+appear, earliest first. Supply a JSON array of full policies or a bundle with
+a `policies` array of full policies or wrapped `policy` entries. The controller's
+summary rows omit lifecycle details. This local report does not verify signatures
+or change policy state.

@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import sys
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
 from . import SCHEMA_VERSION, __version__
@@ -30,6 +31,8 @@ from .errors import AvdsError, ValidationError
 from .jsonutil import dump_json, load_json
 from .models import AgentInfo, Heartbeat, Policy, load_schema, policy_errors, schema_names
 from .signing import build_envelope, keyring_from_mapping, verify_envelope
+from .models import APPROVED_STATES
+from .timeutil import parse_iso, to_iso, utcnow
 from .validation import validate
 
 
@@ -195,6 +198,40 @@ def _detect_kind(document: Any) -> str:
     return "policy"
 
 
+def cmd_expiring(args: argparse.Namespace) -> int:
+    """Read full policies or the wrapped entries in an agent bundle."""
+    try:
+        now = parse_iso(args.at) if args.at is not None else utcnow()
+        if args.days <= 0:
+            raise ValueError("--days must be positive")
+        end = now + timedelta(days=args.days)
+        bundle = load_json(args.path)
+    except (ValueError, OverflowError) as exc:
+        raise _UsageError(str(exc)) from exc
+
+    entries = bundle.get("policies") if isinstance(bundle, dict) else bundle
+    if not isinstance(entries, list):
+        raise _UsageError("expected an array or a bundle with a policies array")
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise _UsageError("expected a policy object")
+        policy = Policy.from_dict(entry.get("policy", entry))
+        expiry = policy.expires_at
+        if policy.state in APPROVED_STATES and expiry and now < expiry <= end:
+            rows.append({"policy_id": policy.policy_id, "state": policy.state, "expires_at": to_iso(expiry)})
+    rows.sort(key=lambda row: (row["expires_at"], row["policy_id"]))
+    if args.json:
+        print(json.dumps({"as_of": to_iso(now), "through": to_iso(end), "policies": rows}))
+    elif not rows:
+        print("No policies expiring through {}".format(to_iso(end)))
+    else:
+        print("EXPIRES (UTC)         STATE     POLICY")
+        for row in rows:
+            print("{expires_at}  {state:<9} {policy_id}".format(**row))
+    return 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     path = args.path
     try:
@@ -310,6 +347,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="stop after this many heartbeat attempts",
     )
     p.set_defaults(func=cmd_agent)
+
+    policy = sub.add_parser("policy", help="inspect policy bundles")
+    commands = policy.add_subparsers(dest="action", required=True)
+    p = commands.add_parser("expiring", help="list upcoming active and approved policy expirations")
+    p.add_argument("path", help="JSON file containing full policies")
+    p.add_argument("--at", help="reference timestamp (default: now)")
+    p.add_argument("--days", type=int, default=7, help="look ahead this many days (default: 7)")
+    p.add_argument("--json", action="store_true", help="emit a JSON report")
+    p.set_defaults(func=cmd_expiring)
 
     p = sub.add_parser("validate", help="validate a JSON document against an AVDS schema")
     p.add_argument("path")
