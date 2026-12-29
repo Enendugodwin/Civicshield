@@ -69,6 +69,34 @@ class SigningTests(unittest.TestCase):
         with self.assertRaises(SignatureError):
             verify_envelope("not-an-envelope", {"lab-key-1": KEY})
 
+    def test_invalid_envelope_fields(self):
+        for field, values in {
+            "signature": ["g" * 64, "ab", None, 42],
+            "key_id": ["unknown", None, []],
+            "alg": ["unknown", "ed25519", None],
+            "payload": [None, [], "text"],
+        }.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    broken = {**self.envelope, field: value}
+                    with self.assertRaises(SignatureError):
+                        verify_envelope(broken, {"lab-key-1": KEY})
+
+    def test_required_envelope_fields(self):
+        for field in self.envelope:
+            with self.subTest(field=field):
+                broken = self.envelope.copy()
+                del broken[field]
+                with self.assertRaises(SignatureError):
+                    verify_envelope(broken, {"lab-key-1": KEY})
+
+    def test_modified_nested_payload(self):
+        payload = {"controls": [{"name": "alpha"}]}
+        envelope = build_envelope(payload, self.signer)
+        envelope["payload"]["controls"][0]["name"] = "alphb"
+        with self.assertRaises(SignatureError):
+            verify_envelope(envelope, {"lab-key-1": KEY})
+
     def test_short_key_is_refused(self):
         with self.assertRaises(ValidationError):
             HmacSigner(b"short", "k")
