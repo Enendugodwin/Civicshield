@@ -21,6 +21,17 @@ python -m unittest discover -s tests -t .
 
 The test suite uses only loopback networking and should stay fast and offline-friendly. If you add a test that binds a port, bind `127.0.0.1` and use an ephemeral port.
 
+## Optional Make targets
+
+From the same avds directory with the virtual environment active, run
+`make test` for the suite, `make validate-example` to check the WSUS policy,
+or `make quickstart` for the loopback demo. Use `make clean` to remove Python
+bytecode caches under the package, examples and tests. The virtual environment
+and policy files stay in place.
+
+Override the interpreter with `make test PYTHON=python3` if needed. Without
+Make, use the commands above and in the [quickstart](docs/quickstart.md).
+
 ## Good first issues
 
 Look for issues labelled **`good first issue`**. Good starting contributions include:
