@@ -1,0 +1,29 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environments
+.venv/
+venv/
+env/
+
+# Packaging
+build/
+dist/
+*.egg-info/
+
+# Local state and secrets - never commit
+.env
+avds.config.json
+config/avds.local.json
+logs/
+artifacts/
+reports/
+*.log
+*.pem
+*.key
+
+# Scratch output from smoke tests
+smoke-*.json
+envelope.json

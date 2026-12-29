@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://avds.local/schemas/agent-info-1.0.json",
+  "title": "AVDS agent registration record",
+  "description": "Sent once (and again after a controller restart) so the controller knows what an agent is and which control layer it can enforce.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "agent_id",
+    "agent_type",
+    "hostname",
+    "os",
+    "agent_version"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "agent_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$" },
+    "agent_type": {
+      "description": "Which control layer this agent can enforce. 'hybrid' is a policy concept, not an agent type.",
+      "enum": ["network", "endpoint"]
+    },
+    "hostname": { "type": "string", "minLength": 1, "maxLength": 253 },
+    "os": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "agent_version": { "type": "string", "minLength": 1, "maxLength": 50 },
+    "capabilities": {
+      "description": "Declared enforcement primitives, e.g. firewall_block or service_disable. The controller will only assign controls an agent declares.",
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "firewall_block",
+          "waf_rule",
+          "access_restrict",
+          "tls_restrict",
+          "service_disable",
+          "policy_registry",
+          "mount_restrict",
+          "audit_only"
+        ]
+      }
+    },
+    "labels": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "maxLength": 64 }
+    }
+  }
+}

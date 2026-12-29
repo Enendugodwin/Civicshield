@@ -14,6 +14,12 @@ assets and telemetry, while the Demo tenant remains a seeded fictional sandbox.
 
 ![Overview dashboard](civicshield/docs/screenshots/01-overview.png)
 
+## AVDS standalone control plane
+
+The open-source **AVDS policy control plane** lives in [`avds/`](avds/README.md): a zero-dependency Python package for versioned, signed, approval-gated compensating-control policies and modular network/endpoint agents (Apache-2.0). See [`avds/docs/roadmap.md`](avds/docs/roadmap.md) for what is built and what is next, and [`avds/CONTRIBUTING.md`](avds/CONTRIBUTING.md) for ways to help.
+
+The CivicShield platform's built-in endpoint agent that consumes these ideas lives under [`civicshield/avds_agent`](civicshield/avds_agent) and is documented in [`civicshield/docs/AVDS_AGENT.md`](civicshield/docs/AVDS_AGENT.md).
+
 ## Module gallery
 
 Screenshots of every sidebar module from the live deployment. Full descriptions

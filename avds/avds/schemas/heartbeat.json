@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://avds.local/schemas/heartbeat-1.0.json",
+  "title": "AVDS agent heartbeat",
+  "description": "Liveness plus a deliberately minimal telemetry summary. No packet captures, payloads, usernames, or file paths: the controller only needs identifiers, counters, and health.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "agent_id",
+    "agent_type",
+    "hostname",
+    "os",
+    "agent_version",
+    "seq",
+    "sent_at",
+    "health"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "agent_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{2,127}$" },
+    "agent_type": { "enum": ["network", "endpoint"] },
+    "hostname": { "type": "string", "minLength": 1, "maxLength": 253 },
+    "os": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "agent_version": { "type": "string", "minLength": 1, "maxLength": 50 },
+    "seq": {
+      "description": "Strictly increasing per agent. Lets the controller drop replayed or reordered heartbeats.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "sent_at": { "type": "string", "format": "date-time" },
+    "policy_version": {
+      "description": "Opaque label of the policy bundle the agent currently enforces, or null when it enforces nothing.",
+      "type": ["string", "null"],
+      "maxLength": 64
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["ok", "degraded", "error"] },
+        "uptime_s": { "type": "number", "minimum": 0 },
+        "last_policy_apply": { "type": ["string", "null"], "format": "date-time" },
+        "notes": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event_counts": {
+          "description": "Coarse counters only, keyed by event class (e.g. policy_applied, control_error).",
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "policy_ids_active": {
+          "type": "array",
+          "maxItems": 500,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$" }
+        }
+      }
+    }
+  }
+}

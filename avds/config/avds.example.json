@@ -1,0 +1,17 @@
+{
+  "controller": {
+    "host": "127.0.0.1",
+    "port": 8081,
+    "heartbeat_interval_s": 30,
+    "token_env": null,
+    "policy_keys_env": null,
+    "max_body": 65536
+  },
+  "agent": {
+    "controller_url": "http://127.0.0.1:8081",
+    "agent_id": "lab-net-01",
+    "agent_type": "network",
+    "heartbeat_interval_s": 30,
+    "token_env": null
+  }
+}

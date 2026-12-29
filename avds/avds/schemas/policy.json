@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://avds.local/schemas/policy-1.0.json",
+  "title": "AVDS compensating-control policy",
+  "description": "One compensating-control set for one vulnerability. A policy never claims to remove the root cause: remediation.patch_required is fixed to true, so every record carries the residual-risk acknowledgement the AVDS design requires.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "policy_id",
+    "title",
+    "cve_ids",
+    "affected",
+    "attack_vector",
+    "controls",
+    "remediation",
+    "confidence",
+    "validation",
+    "lifecycle"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "policy_id": {
+      "description": "Stable identifier. Lowercase, dot/dash/underscore allowed, 3-64 characters.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$"
+    },
+    "title": { "type": "string", "minLength": 5, "maxLength": 200 },
+    "description": { "type": "string", "maxLength": 4000 },
+    "cve_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^CVE-[0-9]{4}-[0-9]{4,7}$" }
+    },
+    "affected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendor", "product"],
+      "properties": {
+        "vendor": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "product": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "component": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "versions": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1, "maxLength": 100 }
+        }
+      }
+    },
+    "attack_vector": { "enum": ["network", "adjacent", "local", "physical"] },
+    "attack_path": {
+      "description": "How the flaw is reached. technique_ids use MITRE ATT&CK IDs so tests and coverage reports share one vocabulary.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": { "type": "string", "maxLength": 2000 },
+        "technique_ids": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^T[0-9]{4}(\\.[0-9]{3})?$" }
+        },
+        "prerequisites": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+        }
+      }
+    },
+    "controls": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["control_id", "layer", "kind", "spec"],
+        "properties": {
+          "control_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$" },
+          "layer": { "enum": ["network", "endpoint", "hybrid"] },
+          "kind": {
+            "description": "What the control does. Kind-specific spec validation is the job of the deterministic policy compiler (Milestone 3), not of this schema.",
+            "enum": [
+              "firewall_block",
+              "waf_rule",
+              "access_restrict",
+              "tls_restrict",
+              "service_disable",
+              "policy_registry",
+              "mount_restrict",
+              "audit_only"
+            ]
+          },
+          "spec": { "type": "object" },
+          "rationale": { "type": "string", "maxLength": 2000 },
+          "requires_approval": {
+            "description": "Must be true for high-risk kinds (service_disable, policy_registry, tls_restrict); enforced as a cross-field rule in avds.models.",
+            "type": "boolean"
+          },
+          "fail_mode": {
+            "description": "enforce = block on match; monitor = log only, for staged rollout.",
+            "enum": ["enforce", "monitor"]
+          },
+          "residual_risk": { "type": "string", "maxLength": 2000 }
+        }
+      }
+    },
+    "remediation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["patch_required", "root_cause_note"],
+      "properties": {
+        "patch_required": {
+          "description": "Always true. Compensating controls buy time; the vendor patch is what removes the flaw.",
+          "const": true
+        },
+        "root_cause_note": { "type": "string", "minLength": 20, "maxLength": 2000 },
+        "patch_refs": {
+          "type": "array",
+          "maxItems": 10,
+          "items": { "type": "string", "minLength": 3, "maxLength": 500 }
+        },
+        "vendor_guidance": { "type": "string", "maxLength": 2000 },
+        "decommission_option": { "type": "boolean" }
+      }
+    },
+    "confidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["score", "basis"],
+      "properties": {
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "basis": { "type": "string", "minLength": 5, "maxLength": 1000 },
+        "source": { "enum": ["curated", "derived", "llm_assisted"] }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "status"],
+      "properties": {
+        "method": {
+          "enum": ["config_assert", "traffic_replay", "unit_test", "manual", "none"]
+        },
+        "status": { "enum": ["not_tested", "passed", "failed", "inconclusive"] },
+        "test_refs": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "type": "string", "minLength": 1, "maxLength": 300 }
+        },
+        "notes": { "type": "string", "maxLength": 2000 }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "created_at", "created_by"],
+      "properties": {
+        "state": {
+          "enum": ["draft", "pending_approval", "approved", "active", "rolled_back", "expired"]
+        },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "approved_by": {
+          "description": "Required once a policy reaches approved or active; enforced as a cross-field rule in avds.models.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "rollback_policy_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$" }
+      }
+    }
+  }
+}

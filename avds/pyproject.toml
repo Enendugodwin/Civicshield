@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "avds"
+version = "0.1.0"
+description = "Adaptive Vulnerability Defense System: compensating-control controller and agents"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Godwin Enendu" }]
+keywords = ["security", "vulnerability-management", "compensating-controls", "policy-as-code", "soc"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+    "Topic :: System :: Systems Administration",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/Enendugodwin/Civicshield/tree/main/avds"
+Repository = "https://github.com/Enendugodwin/Civicshield"
+Issues = "https://github.com/Enendugodwin/Civicshield/issues"
+Changelog = "https://github.com/Enendugodwin/Civicshield/blob/main/avds/CHANGELOG.md"
+
+[project.scripts]
+avds = "avds.cli:main"
+
+[tool.setuptools]
+packages = ["avds", "avds.controller", "avds.agent"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+avds = ["schemas/*.json"]

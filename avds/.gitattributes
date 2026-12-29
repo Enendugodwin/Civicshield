@@ -1,0 +1,9 @@
+* text=auto eol=lf
+
+# Keep LF in everything the agents parse or hash: a CRLF change would alter
+# canonical bytes and break policy signature verification on one platform.
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.sh text eol=lf

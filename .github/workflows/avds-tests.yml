@@ -1,0 +1,38 @@
+name: avds-tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "avds/**"
+      - ".github/workflows/avds-tests.yml"
+  pull_request:
+    paths:
+      - "avds/**"
+      - ".github/workflows/avds-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: AVDS ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: avds
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package
+        run: python -m pip install -e .
+      - name: Run tests
+        run: python -m unittest discover -s tests -t . -v

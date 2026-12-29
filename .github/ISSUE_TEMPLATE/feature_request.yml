@@ -1,0 +1,47 @@
+name: Feature request
+description: Suggest an improvement or new capability for AVDS
+title: "feat: "
+labels: ["enhancement", "needs triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the use case and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like AVDS to do? Include examples if helpful.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - policy / schemas / validation
+        - signing / envelopes
+        - controller / API
+        - agent / heartbeats
+        - CLI / developer experience
+        - enforcer adapter (planned)
+        - detection / documentation / examples
+        - other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I checked the roadmap and existing issues first.
+          required: true
+        - label: This request does not ask AVDS to scan, exploit, or attack targets.
+          required: true

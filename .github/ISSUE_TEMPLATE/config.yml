@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/Enendugodwin/Civicshield/security/advisories/new
+    about: Report security issues privately, not as public issues.
+  - name: Questions and design discussions
+    url: https://github.com/Enendugodwin/Civicshield/discussions
+    about: Ask questions, share ideas, or say hello as a design partner.
+  - name: AVDS contributing guide
+    url: https://github.com/Enendugodwin/Civicshield/blob/main/avds/CONTRIBUTING.md
+    about: Setup, design rules, and PR expectations for the AVDS package.

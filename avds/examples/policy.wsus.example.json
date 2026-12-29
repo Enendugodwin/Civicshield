@@ -1,0 +1,76 @@
+{
+  "schema_version": "1.0",
+  "policy_id": "cve-2025-59287-wsus-exposure",
+  "title": "Restrict WSUS update-service exposure for CVE-2025-59287",
+  "description": "ILLUSTRATIVE EXAMPLE ONLY. Demonstrates the AVDS policy document shape for a network-reachable Windows Server Update Services flaw. It is not a validated production rule: the port list, service name and source groups must be reconciled with the live vendor advisory and the asset inventory before anyone approves it.",
+  "cve_ids": ["CVE-2025-59287"],
+  "affected": {
+    "vendor": "Microsoft",
+    "product": "Windows Server Update Services",
+    "component": "WSUS role",
+    "versions": ["Windows Server 2019", "Windows Server 2022"]
+  },
+  "attack_vector": "network",
+  "attack_path": {
+    "description": "An unauthenticated client reaching the WSUS HTTP/S endpoints can drive the vulnerable update-handling path.",
+    "technique_ids": ["T1190"],
+    "prerequisites": [
+      "WSUS role installed and listening",
+      "Port reachable from a network segment that does not need update service"
+    ]
+  },
+  "controls": [
+    {
+      "control_id": "net-block-wsus-http",
+      "layer": "network",
+      "kind": "firewall_block",
+      "spec": {
+        "direction": "inbound",
+        "protocol": "tcp",
+        "ports": [8530, 8531],
+        "sources": ["untrusted"],
+        "destinations": ["wsus-servers"]
+      },
+      "rationale": "Only management networks should reach the update service endpoint.",
+      "fail_mode": "enforce",
+      "residual_risk": "Legitimate clients on untrusted segments stop receiving updates until an approved path is added."
+    },
+    {
+      "control_id": "ep-disable-wsus-role",
+      "layer": "endpoint",
+      "kind": "service_disable",
+      "spec": {
+        "service": "WsusService",
+        "startup_type": "disabled"
+      },
+      "rationale": "If the host does not need to serve updates, removing the exposed role removes the attack surface entirely.",
+      "requires_approval": true,
+      "fail_mode": "enforce",
+      "residual_risk": "Disabling the role stops update distribution to managed clients; this needs a change ticket."
+    }
+  ],
+  "remediation": {
+    "patch_required": true,
+    "root_cause_note": "These are compensating controls. Only installing the vendor security update removes the vulnerable code path; AVDS keeps reporting residual risk until the patch is confirmed on the host.",
+    "patch_refs": ["MSRC security update guide entry for CVE-2025-59287 (verify before use)"],
+    "vendor_guidance": "Re-read the current Microsoft and CISA guidance at approval time; this example deliberately does not restate it.",
+    "decommission_option": true
+  },
+  "confidence": {
+    "score": 0.5,
+    "basis": "Illustrative mapping from a network-reachable Windows service to defence-in-depth controls; not yet lab-validated.",
+    "source": "curated"
+  },
+  "validation": {
+    "method": "traffic_replay",
+    "status": "not_tested",
+    "test_refs": [],
+    "notes": "Planned lab check: the exploit path succeeds on the baseline host, then fails with these controls enforced."
+  },
+  "lifecycle": {
+    "state": "pending_approval",
+    "created_at": "2026-12-13T00:00:00Z",
+    "updated_at": "2026-12-13T00:00:00Z",
+    "created_by": "avds-example"
+  }
+}
