@@ -12,6 +12,17 @@
 
 ---
 
+## Who this is for / when not to use it
+
+Security teams waiting for a patch window can use AVDS in a lab to model
+temporary controls, review approvals and check which agents receive a policy.
+Researchers and contributors can experiment with the controller and agent
+protocol using the examples and tests.
+
+AVDS is neither a vulnerability scanner nor a patch manager. Milestone 1
+covers policy distribution and agent communication. Agents do not yet
+enforce controls in production. Keep existing protections and patch plans in place.
+
 ## Why AVDS?
 
 When a critical Windows vulnerability lands, the patch window can be weeks away. Teams improvise with firewall rules, disabled services, and WAF signatures tracked in tickets and spreadsheets — controls that are hard to approve, test, audit, and roll back.
