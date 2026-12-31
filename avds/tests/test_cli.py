@@ -20,6 +20,33 @@ def run_cli(argv):
     return code, out.getvalue(), err.getvalue()
 
 
+class ExpiringTests(unittest.TestCase):
+    def test_expiry_window(self):
+        from tests.fixtures import active_network_only
+
+        policies = []
+        for state, day in [("active", 8), ("approved", 2), ("active", 1), ("active", 9),
+                           ("pending_approval", 4), ("active", None)]:
+            data = active_network_only()
+            data["lifecycle"]["state"] = state
+            if day:
+                data["lifecycle"]["expires_at"] = "2027-01-{:02d}T00:00:00Z".format(day)
+            policies.append({"policy": data})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "bundle.json"
+            path.write_text(json.dumps({"policies": policies}), encoding="utf-8")
+            args = ["policy", "expiring", str(path), "--at", "2027-01-01T00:00:00Z"]
+            code, out, err = run_cli(args + ["--json"])
+            self.assertEqual(code, 0, err)
+            rows = json.loads(out)["policies"]
+            self.assertEqual([row["state"] for row in rows], ["approved", "active"])
+            self.assertIn("2027-01-02", run_cli(args)[1])
+            self.assertEqual(run_cli(args + ["--days", "0"])[0], 2)
+            self.assertEqual(run_cli(args + ["--at", "bad"])[0], 2)
+            path.write_text("[]", encoding="utf-8")
+            self.assertIn("No policies", run_cli(args)[1])
+
+
 class ValidateCommandTests(unittest.TestCase):
     def test_valid_policy(self):
         code, out, _ = run_cli(["validate", str(EXAMPLE)])
