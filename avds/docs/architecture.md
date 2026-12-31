@@ -41,3 +41,12 @@ AVDS separates *what to enforce* from *who applies it* and *who proves it happen
 - Stable error codes, no tracebacks
 - Canonical JSON signing binds `alg` and `key_id`
 - AI (Milestone 5) only drafts behind the deterministic compiler and can never approve, sign, or bypass validation
+
+## Architecture decision records
+
+- [Controller transport](adr/001.md)
+- [Schema validation](adr/002.md)
+- [Envelope signatures](adr/003.md)
+- [Policy ingestion](adr/004.md)
+- [Patch obligation](adr/005.md)
+- [Policy checkpoints](adr/006.md)
