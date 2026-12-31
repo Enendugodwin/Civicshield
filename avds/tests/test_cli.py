@@ -25,9 +25,10 @@ class ExpiringTests(unittest.TestCase):
         from tests.fixtures import active_network_only
 
         policies = []
-        for state, day in [("active", 8), ("approved", 2), ("active", 1), ("active", 9),
-                           ("pending_approval", 4), ("active", None)]:
+        for index, (state, day) in enumerate([("active", 8), ("approved", 2), ("active", 1), ("active", 9),
+                                              ("pending_approval", 4), ("active", None)]):
             data = active_network_only()
+            data["policy_id"] = "policy-{}".format(index)
             data["lifecycle"]["state"] = state
             if day:
                 data["lifecycle"]["expires_at"] = "2027-01-{:02d}T00:00:00Z".format(day)
@@ -45,6 +46,46 @@ class ExpiringTests(unittest.TestCase):
             self.assertEqual(run_cli(args + ["--at", "bad"])[0], 2)
             path.write_text("[]", encoding="utf-8")
             self.assertIn("No policies", run_cli(args)[1])
+
+    def test_duplicate_policy_id_is_rejected(self):
+        from tests.fixtures import active_network_only
+
+        data = active_network_only()
+        data["lifecycle"]["expires_at"] = "2027-01-05T00:00:00Z"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "duplicate.json"
+            path.write_text(json.dumps([data, data]), encoding="utf-8")
+            code, out, err = run_cli(
+                ["policy", "expiring", str(path), "--at", "2027-01-01T00:00:00Z", "--json"]
+            )
+            self.assertEqual(code, 2, out)
+            self.assertIn("duplicate policy_id", err)
+            self.assertEqual(out, "")
+
+class JsonOutputTests(unittest.TestCase):
+    def test_version_and_schema_list(self):
+        from avds import SCHEMA_VERSION, __version__
+
+        code, out, err = run_cli(["--json", "version"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {"version": __version__, "schema_version": SCHEMA_VERSION})
+        code, out, err = run_cli(["--json", "schema", "list"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["schemas"], run_cli(["schema", "list"])[1].splitlines())
+
+    def test_validation_results(self):
+        code, out, err = run_cli(["--json", "validate", str(EXAMPLE)])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), {"path": str(EXAMPLE), "valid": True, "kind": "policy", "errors": []})
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "invalid.json"
+            for text in ("{", "{}"):
+                path.write_text(text, encoding="utf-8")
+                code, out, err = run_cli(["--json", "validate", str(path)])
+                self.assertEqual((code, err), (1, ""))
+                self.assertFalse(json.loads(out)["valid"])
+                self.assertTrue(json.loads(out)["errors"])
+        self.assertEqual(run_cli(["--json", "validate", str(path)])[0], 2)
 
 
 class ValidateCommandTests(unittest.TestCase):

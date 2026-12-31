@@ -208,3 +208,14 @@ appear, earliest first. Supply a JSON array of full policies or a bundle with
 a `policies` array of full policies or wrapped `policy` entries. The controller's
 summary rows omit lifecycle details. This local report does not verify signatures
 or change policy state.
+
+## Machine-readable CLI output
+
+Place `--json` before the command. For example, `python -m avds --json version`
+prints `version` and `schema_version`. Use `python -m avds --json schema list`
+for a `schemas` array. Individual schemas already print JSON.
+
+`python -m avds --json validate examples/policy.wsus.example.json` prints one
+object with `path`, `kind`, `valid` and `errors`. A malformed JSON document has a
+null kind. Valid documents exit 0 and invalid documents exit 1. Usage and file
+errors still go to stderr and exit 2. Omit the flag for human-readable output.

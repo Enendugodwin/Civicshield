@@ -213,10 +213,14 @@ def cmd_expiring(args: argparse.Namespace) -> int:
     if not isinstance(entries, list):
         raise _UsageError("expected an array or a bundle with a policies array")
     rows = []
+    seen = set()
     for entry in entries:
         if not isinstance(entry, dict):
             raise _UsageError("expected a policy object")
         policy = Policy.from_dict(entry.get("policy", entry))
+        if policy.policy_id in seen:
+            raise _UsageError("duplicate policy_id in bundle: {}".format(policy.policy_id))
+        seen.add(policy.policy_id)
         expiry = policy.expires_at
         if policy.state in APPROVED_STATES and expiry and now < expiry <= end:
             rows.append({"policy_id": policy.policy_id, "state": policy.state, "expires_at": to_iso(expiry)})
@@ -239,6 +243,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     except FileNotFoundError:
         raise _UsageError("file not found: {}".format(path))
     except json.JSONDecodeError as exc:
+        if args.json:
+            print(json.dumps({"path": path, "valid": False, "errors": [str(exc)], "kind": None}))
+            return 1
         print("INVALID {}: not valid JSON: {}".format(path, exc), file=sys.stderr)
         return 1
 
@@ -254,6 +261,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     else:  # pragma: no cover - argparse restricts choices
         raise _UsageError("unknown document kind '{}'".format(kind))
 
+    if args.json:
+        print(json.dumps({"path": path, "valid": not problems, "errors": problems, "kind": kind}))
+        return int(bool(problems))
     if problems:
         print("INVALID {} ({}):".format(path, kind), file=sys.stderr)
         for problem in problems:
@@ -292,6 +302,9 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_schema(args: argparse.Namespace) -> int:
     if args.name == "list":
+        if args.json:
+            print(json.dumps({"schemas": schema_names()}))
+            return 0
         for name in schema_names():
             print(name)
         return 0
@@ -304,6 +317,9 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
 
 def cmd_version(args: argparse.Namespace) -> int:
+    if args.json:
+        print(json.dumps({"version": __version__, "schema_version": SCHEMA_VERSION}))
+        return 0
     print("avds {} (data model {})".format(__version__, SCHEMA_VERSION))
     return 0
 
@@ -321,6 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--config", help="path to a JSON config file (no secrets inside)")
     parser.add_argument("--verbose", action="store_true", help="debug logging")
+    parser.add_argument("--json", action="store_true", help="JSON output for version, validate and schema")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("controller", help="run the central controller")
@@ -354,7 +371,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path", help="JSON file containing full policies")
     p.add_argument("--at", help="reference timestamp (default: now)")
     p.add_argument("--days", type=int, default=7, help="look ahead this many days (default: 7)")
-    p.add_argument("--json", action="store_true", help="emit a JSON report")
+    p.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="emit a JSON report")
     p.set_defaults(func=cmd_expiring)
 
     p = sub.add_parser("validate", help="validate a JSON document against an AVDS schema")
@@ -394,6 +411,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         format="%(levelname)s %(name)s: %(message)s",
     )
     try:
+        if args.json and args.command not in ("validate", "version", "schema", "policy"):
+            raise _UsageError("--json supports validate, version, schema and policy")
         args._config = _load_config(args.config)
         return int(args.func(args) or 0)
     except _UsageError as exc:
